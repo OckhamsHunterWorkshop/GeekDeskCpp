@@ -16,14 +16,14 @@
 
 ## Highlights
 
-- **Zero-Dependency Native Single Binary**: Statically linked MinGW C++20 executable (~**2.88 MB**). No external runtimes or third-party DLLs required, and **0 MB VRAM** (zero D3D11/DXGI hardware GPU driver loading).
+- **Zero-Dependency Sub-1 MB Native Binary**: Statically linked MSVC C++20 (`/MT` + `/O1 /GL /LTCG /OPT:REF /OPT:ICF`) executable at **964 KB** (`987,136` bytes; portable ZIP ~**518 KB**). No `VCRUNTIME`/`MSVCP`, `.NET`, WebView2, or third-party DLLs required, and **0 MB VRAM** (zero D3D11/DXGI hardware GPU driver loading).
 - **Isolated System File Dialogs (`--dialog-helper`)**: Native Windows Open/Save/Folder dialogs execute in an ephemeral child process via pipes and exit immediately after selection—preventing `explorerframe.dll`, `d3d11`/`dxgi`, and third-party cloud shell extensions (OneDrive, Adobe, etc.) from bloating or destabilizing the main launcher process.
 - **Unified Win10 / Win11 Layered Compositing (Mode A)**: Built on `WS_EX_LAYERED` + `UpdateLayeredWindow` + Direct2D Software (WARP), supporting real **Acrylic**, wallpaper-blurred **Mica / MicaAlt**, custom wallpapers & gradients, `0–24 px` anti-aliased corner radius, card opacity, and live **UI font family / size** tuning.
 - **Desktop Drag-and-Drop Archiving & On-Demand Rename Recovery**:
   - Dropping shortcuts, files, or folders from the User Desktop (including OneDrive Desktop) or Public Desktop automatically pops a lightweight 2-choice menu: **Move to Archive (Clean Desktop)** or **Add Entry Only (Keep on Desktop)**—asking once per batch drop;
   - Physical files are moved safely via native Windows `IFileOperation` into `<ArchiveDir>\<GroupName>\` (supporting Public Desktop UAC elevation and collision renaming). Renaming, moving across groups, or removing entries inside GeekDeskCpp never deletes original files, and right-clicking archived items offers one-click **Restore to Desktop**;
   - **On-Demand NTFS File ID Recovery & Missing-File Guidance**: With **0% background scanning**, renaming or moving a tracked file/folder on the same NTFS volume automatically resolves its new path and updates default filenames on click; files moved to the Recycle Bin or permanently deleted are safely intercepted with a themed guidance dialog (**Relocate / Remove / Cancel**);
-  - Sidebar bottom quick-action buttons (**`+ Group` / `Link`**) and timer-free cursor-following group drag reordering (in-place ghosting, insertion bar, and floating preview);
+  - **Intuitive Everyday Interaction**: **Double-click to launch** by default (single-click mode remains optional in Settings), clean **object vs. blank-area separation** for group and item right-click menus, sidebar bottom quick-action buttons (**`+ Group` / `Link`**), and timer-free cursor-following group drag reordering (in-place ghosting, insertion bar, and floating preview);
   - **2-line wrapped item labels** with strict horizontal icon alignment across every row;
   - Unified dark/light Direct2D rounded popup menus across groups, items, and tray; **Open File Location** uses native `SHOpenFolderAndSelectItems` to jump straight to the real `.exe` location;
   - Global hotkey (default `Ctrl+Q`) and middle-mouse toggle aligned to the cursor's top-left corner, consistent column counts across mixed-DPI monitors, and toolbar hover tooltips.
@@ -37,11 +37,11 @@
 
 | Metric | Measured Result |
 | :--- | :--- |
-| Single-File Executable Size | `GeekDeskCpp.exe` ~**2.88 MB** (`3,023,360` bytes) |
-| External Dependencies (`objdump -p`) | Standard Windows system DLLs only; **no** MinGW runtime DLLs, **no** GPU UMD, **no** `Everything*.dll` |
-| Cold Startup + First Frame (`--smoke-ui`) | **~92 ms**, Private Bytes **~11–12 MB** (~25 MB Working Set) |
+| Single-File Executable Size | `GeekDeskCpp.exe` **964 KB** (`987,136` bytes, MSVC `/MT`; portable ZIP ~**518 KB**) |
+| External Dependencies (`dumpbin /dependents`) | Standard Windows system DLLs only; **no** `VCRUNTIME`/`MSVCP` runtime DLLs, **no** GPU UMD, **no** `Everything*.dll` |
+| Cold Startup + First Frame (`--smoke-ui`) | Private Bytes **11.27 MB** (~**25.54 MB** Working Set) |
 | Catalog Load & Index (9 groups / 78 items) | **~15 ms** |
-| 200-Cycle Headless Soak (`--soak-test 200`) | GDI `62 -> 69`, USER `48 -> 49`, Handles `348 -> 348`, Private Bytes `14.63 MB -> 15.75 MB` (zero leaks) |
+| 200-Cycle Headless Soak (`--soak-test 200`) | GDI `62 -> 69`, USER `48 -> 49`, Handles `343 -> 343`, Private Bytes `14.28 MB -> 15.03 MB` (zero leaks) |
 | Daily Idle Footprint (78 items + icon cache) | **~22–26 MB** Private Bytes (stays clean even after browsing files), **0%** idle CPU, **0 MB** VRAM |
 
 ---
@@ -50,7 +50,7 @@
 
 1. Download the latest `GeekDeskCpp-v*-win64-portable.zip` from [Releases](../../releases).
 2. **Extract to a standalone folder** (e.g. `D:\Tools\GeekDeskCpp\`; do not run directly inside the ZIP archive so the portable `data\` folder remains writable).
-3. Double-click `GeekDeskCpp.exe` to launch (default hotkey `Ctrl+Q`, or middle-click anywhere on screen to toggle).
+3. Double-click `GeekDeskCpp.exe` to launch (default hotkey `Ctrl+Q`, or middle-click anywhere on screen to toggle; items launch on double-click by default, or single-click if enabled in Settings).
    - **First-run SmartScreen notice**: Because this indie open-source tool does not carry a paid commercial code-signing certificate yet, Windows 10/11 may show *"Windows protected your PC"*. Click **More info → Run anyway**, and feel free to verify integrity using the `.sha256` checksum attached to each Release.
 4. **Migrating from `GeekDeskNext`**: Exit `GeekDeskCpp.exe`, then copy `catalog.json`, `settings.json`, and `assets\` from `GeekDeskNext\data\` into the `data\` folder next to `GeekDeskCpp.exe`.
 
@@ -58,23 +58,23 @@
 
 ## Build from Source
 
-Requirements: Windows 10/11 x64, CMake >= 3.24, Ninja, MinGW-w64 UCRT (`g++` C++20) or MSVC.
+Requirements: Windows 10/11 x64, CMake >= 3.24, Ninja, MSVC Build Tools (x64 developer prompt, primary release toolchain) or MinGW-w64 UCRT (`g++` C++20, preset `mingw-release`).
 
 ```powershell
-# 1. Configure & build Release (-Wall -Wextra -Wpedantic -Werror, zero warnings)
-cmake --preset mingw-release
-cmake --build --preset mingw-release
+# 1. Configure & build Release from an x64 VS Developer Prompt (/W4 /WX, zero warnings)
+cmake --preset msvc-release
+cmake --build --preset msvc-release
 
 # 2. Run unit tests (doctest)
-ctest --preset mingw-release --output-on-failure
+ctest --preset msvc-release --output-on-failure
 
 # 3. Check version, Mode A smoke test, 200-cycle leak check, and read-only data verification
-.\build\mingw-release\GeekDeskCpp.exe --version | Out-Host
-.\build\mingw-release\GeekDeskCpp.exe --smoke-ui --data-dir "<temp-data-dir>" | Out-Host
-.\build\mingw-release\GeekDeskCpp.exe --soak-test 200 --data-dir "<temp-data-dir>" | Out-Host
-.\build\mingw-release\GeekDeskCpp.exe --verify-data "<your-data-dir>" | Out-Host
+.\build\msvc-release\GeekDeskCpp.exe --version | Out-Host
+.\build\msvc-release\GeekDeskCpp.exe --smoke-ui --data-dir "<temp-data-dir>" | Out-Host
+.\build\msvc-release\GeekDeskCpp.exe --soak-test 200 --data-dir "<temp-data-dir>" | Out-Host
+.\build\msvc-release\GeekDeskCpp.exe --verify-data "<your-data-dir>" | Out-Host
 
-# 4. Build, audit, soak-test, and package portable ZIP into dist\
+# 4. Build, audit, soak-test, and package portable ZIP into dist\ (auto-initializes MSVC x64)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-release.ps1
 ```
 

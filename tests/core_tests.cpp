@@ -302,6 +302,7 @@ TEST_CASE("search engine matches English, Chinese pinyin initials, full pinyin, 
 
 TEST_CASE("json codec round-trips Schema v1, ignores deprecated Everything field, and rejects invalid versions") {
     AppSettings s = AppSettings::CreateDefault();
+    CHECK(s.behavior.doubleClickToLaunch);
     s.window.width = 900.0;
     s.window.hidePolicy = HidePolicy::OnDeactivate;
     s.activation.hotKey = "Ctrl+Alt+Space";

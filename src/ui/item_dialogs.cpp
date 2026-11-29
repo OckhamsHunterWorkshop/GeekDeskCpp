@@ -2,11 +2,11 @@
 
 #include "core/placement_math.hpp"
 #include "core/utf8.hpp"
+#include "platform/backdrop.hpp"
 #include "platform/dpi_helper.hpp"
 #include "platform/file_dialogs.hpp"
 #include "platform/shortcut_resolver.hpp"
 
-#include <dwmapi.h>
 #include <uxtheme.h>
 
 #include <algorithm>
@@ -496,8 +496,7 @@ std::optional<std::string> ShowTextInputDialog(HWND owner,
         return std::nullopt;
     }
 
-    const BOOL darkFlag = isDark ? TRUE : FALSE;
-    DwmSetWindowAttribute(dlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkFlag, sizeof(darkFlag));
+    platform::SetWindowImmersiveDarkMode(dlg, isDark);
 
     RECT rc{};
     GetClientRect(dlg, &rc);
@@ -596,8 +595,7 @@ bool ShowItemEditDialog(HWND owner,
         return false;
     }
 
-    const BOOL darkFlag = isDark ? TRUE : FALSE;
-    DwmSetWindowAttribute(dlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkFlag, sizeof(darkFlag));
+    platform::SetWindowImmersiveDarkMode(dlg, isDark);
 
     RECT rc{};
     GetClientRect(dlg, &rc);
@@ -782,8 +780,7 @@ MissingFileAction ShowMissingFileDialog(HWND owner,
         return MissingFileAction::Cancel;
     }
 
-    const BOOL darkFlag = isDark ? TRUE : FALSE;
-    DwmSetWindowAttribute(dlg, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkFlag, sizeof(darkFlag));
+    platform::SetWindowImmersiveDarkMode(dlg, isDark);
 
     RECT rc{};
     GetClientRect(dlg, &rc);

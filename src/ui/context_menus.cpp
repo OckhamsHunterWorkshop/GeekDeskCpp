@@ -1,12 +1,12 @@
 #include "ui/context_menus.hpp"
 
 #include "core/placement_math.hpp"
+#include "platform/backdrop.hpp"
 #include "platform/com_ptr.hpp"
 #include "platform/dpi_helper.hpp"
 
 #include <d2d1.h>
 #include <dwrite.h>
-#include <dwmapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -450,10 +450,7 @@ std::optional<UINT> ShowThemedPopupMenu(HWND owner,
         return std::nullopt;
     }
 
-    const DWORD noRound = static_cast<DWORD>(DWMWCP_DONOTROUND);
-    DwmSetWindowAttribute(popup, DWMWA_WINDOW_CORNER_PREFERENCE, &noRound, sizeof(noRound));
-    const COLORREF noBorder = DWMWA_COLOR_NONE;
-    DwmSetWindowAttribute(popup, DWMWA_BORDER_COLOR, &noBorder, sizeof(noBorder));
+    platform::DisableDwmRoundingAndBorder(popup);
 
     RenderThemedMenu(popup, st);
     ShowWindow(popup, SW_SHOW);
@@ -481,14 +478,7 @@ std::optional<GroupMenuAction> ShowGroupContextMenu(HWND owner,
                                                     std::size_t groupCount,
                                                     bool englishUi) {
     std::vector<PopupMenuItem> items;
-    items.push_back({static_cast<UINT>(GroupMenuAction::NewManualGroup),
-                     englishUi ? L"New Group..." : L"\u65B0\u5EFA\u666E\u901A\u5206\u7EC4..."});
-    items.push_back({static_cast<UINT>(GroupMenuAction::NewLinkedFolderGroup),
-                     englishUi ? L"New Linked Folder Group..."
-                               : L"\u65B0\u5EFA\u5173\u8054\u6587\u4EF6\u5939\u5206\u7EC4..."});
-
     if (clickedOnGroup) {
-        items.push_back({0, L"", true, false, false});
         items.push_back({static_cast<UINT>(GroupMenuAction::RenameGroup),
                          englishUi ? L"Rename Group..." : L"\u91CD\u547D\u540D\u5206\u7EC4..."});
         if (isLinkedFolder) {
@@ -504,6 +494,12 @@ std::optional<GroupMenuAction> ShowGroupContextMenu(HWND owner,
         items.push_back({0, L"", true, false, false});
         items.push_back({static_cast<UINT>(GroupMenuAction::DeleteGroup),
                          englishUi ? L"Delete Group" : L"\u5220\u9664\u5206\u7EC4"});
+    } else {
+        items.push_back({static_cast<UINT>(GroupMenuAction::NewManualGroup),
+                         englishUi ? L"New Group..." : L"\u65B0\u5EFA\u666E\u901A\u5206\u7EC4..."});
+        items.push_back({static_cast<UINT>(GroupMenuAction::NewLinkedFolderGroup),
+                         englishUi ? L"New Linked Folder Group..."
+                                   : L"\u65B0\u5EFA\u5173\u8054\u6587\u4EF6\u5939\u5206\u7EC4..."});
     }
 
     const auto cmd = ShowThemedPopupMenu(owner, screenPt, isDark, items);
@@ -545,28 +541,27 @@ std::optional<ItemMenuAction> ShowItemContextMenu(HWND owner,
             items.push_back({static_cast<UINT>(ItemMenuAction::DeleteItem),
                              englishUi ? L"Remove from Group" : L"\u4ECE\u5206\u7EC4\u79FB\u9664"});
         }
-        items.push_back({0, L"", true, false, false});
-    }
+    } else {
+        if (isManualGroup) {
+            items.push_back({static_cast<UINT>(ItemMenuAction::AddFile),
+                             englishUi ? L"Add File / App..." : L"\u6DFB\u52A0\u6587\u4EF6 / \u5E94\u7528..."});
+            items.push_back({static_cast<UINT>(ItemMenuAction::AddFolder),
+                             englishUi ? L"Add Folder..." : L"\u6DFB\u52A0\u6587\u4EF6\u5939..."});
+            items.push_back({static_cast<UINT>(ItemMenuAction::AddCustom),
+                             englishUi ? L"Add URL / Custom..." : L"\u6DFB\u52A0\u7F51\u5740 / \u81EA\u5B9A\u4E49\u6761\u76EE..."});
+            items.push_back({0, L"", true, false, false});
+        }
 
-    if (isManualGroup) {
-        items.push_back({static_cast<UINT>(ItemMenuAction::AddFile),
-                         englishUi ? L"Add File / App..." : L"\u6DFB\u52A0\u6587\u4EF6 / \u5E94\u7528..."});
-        items.push_back({static_cast<UINT>(ItemMenuAction::AddFolder),
-                         englishUi ? L"Add Folder..." : L"\u6DFB\u52A0\u6587\u4EF6\u5939..."});
-        items.push_back({static_cast<UINT>(ItemMenuAction::AddCustom),
-                         englishUi ? L"Add URL / Custom..." : L"\u6DFB\u52A0\u7F51\u5740 / \u81EA\u5B9A\u4E49\u6761\u76EE..."});
-        items.push_back({0, L"", true, false, false});
+        items.push_back({static_cast<UINT>(ItemMenuAction::SortCustom),
+                         englishUi ? L"Sort: Custom" : L"\u6392\u5E8F\uFF1A\u81EA\u5B9A\u4E49",
+                         false, true, currentItemSort == core::SortOrder::Custom});
+        items.push_back({static_cast<UINT>(ItemMenuAction::SortCountDesc),
+                         englishUi ? L"Sort: Most Launched" : L"\u6392\u5E8F\uFF1A\u542F\u52A8\u6B21\u6570\u4F18\u5148",
+                         false, true, currentItemSort == core::SortOrder::LaunchCountDesc});
+        items.push_back({static_cast<UINT>(ItemMenuAction::SortNameAsc),
+                         englishUi ? L"Sort: Name A-Z" : L"\u6392\u5E8F\uFF1A\u6309\u540D\u79F0 A-Z",
+                         false, true, currentItemSort == core::SortOrder::NameAsc});
     }
-
-    items.push_back({static_cast<UINT>(ItemMenuAction::SortCustom),
-                     englishUi ? L"Sort: Custom" : L"\u6392\u5E8F\uFF1A\u81EA\u5B9A\u4E49",
-                     false, true, currentItemSort == core::SortOrder::Custom});
-    items.push_back({static_cast<UINT>(ItemMenuAction::SortCountDesc),
-                     englishUi ? L"Sort: Most Launched" : L"\u6392\u5E8F\uFF1A\u542F\u52A8\u6B21\u6570\u4F18\u5148",
-                     false, true, currentItemSort == core::SortOrder::LaunchCountDesc});
-    items.push_back({static_cast<UINT>(ItemMenuAction::SortNameAsc),
-                     englishUi ? L"Sort: Name A-Z" : L"\u6392\u5E8F\uFF1A\u6309\u540D\u79F0 A-Z",
-                     false, true, currentItemSort == core::SortOrder::NameAsc});
 
     const auto cmd = ShowThemedPopupMenu(owner, screenPt, isDark, items);
     if (!cmd.has_value()) {

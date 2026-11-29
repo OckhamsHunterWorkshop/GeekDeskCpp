@@ -111,7 +111,7 @@ struct ActivationSettings {
 };
 
 struct BehaviorSettings {
-    bool doubleClickToLaunch = false;
+    bool doubleClickToLaunch = true;
     bool hoverSwitchGroup = false;
     SearchActivationMode searchActivation = SearchActivationMode::HotKeyOnly;
     bool autoStart = false;

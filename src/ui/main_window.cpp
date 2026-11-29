@@ -1186,6 +1186,9 @@ void MainWindow::OnLeftButtonDown(int xPx, int yPx) {
         return;
     }
 
+    if (layout_.contentCardRect.Contains(xDip, yDip)) {
+        selectedTileIdx_ = -1;
+    }
     RequestRender();
 }
 
@@ -1263,6 +1266,7 @@ void MainWindow::OnLeftButtonDoubleClick(int xPx, int yPx) {
     if (!settings_.behavior.doubleClickToLaunch) {
         return;
     }
+    CancelInternalDrag();
     const float xDip = PxToDip(xPx);
     const float yDip = PxToDip(yPx);
     if (const int tIdx = HitTestTile(xDip, yDip); tIdx >= 0) {

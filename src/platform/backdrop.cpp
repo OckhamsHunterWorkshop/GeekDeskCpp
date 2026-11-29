@@ -49,22 +49,42 @@ std::filesystem::path GetDesktopWallpaperPath() {
     return p;
 }
 
+void SetWindowImmersiveDarkMode(HWND hwnd, bool isDark) {
+    if (hwnd == nullptr) {
+        return;
+    }
+    constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
+    const BOOL darkFlag = isDark ? TRUE : FALSE;
+    DwmSetWindowAttribute(hwnd, kDwmwaUseImmersiveDarkMode, &darkFlag, sizeof(darkFlag));
+}
+
+void DisableDwmRoundingAndBorder(HWND hwnd) {
+    if (hwnd == nullptr) {
+        return;
+    }
+    constexpr DWORD kDwmwaWindowCornerPreference = 33;
+    constexpr DWORD kDwmwaBorderColor = 34;
+    constexpr DWORD kDwmwcpDoNotRound = 1;
+    constexpr COLORREF kDwmwaColorNone = 0xFFFFFFFEu;
+
+    const DWORD noRound = kDwmwcpDoNotRound;
+    DwmSetWindowAttribute(hwnd, kDwmwaWindowCornerPreference, &noRound, sizeof(noRound));
+
+    const COLORREF noBorder = kDwmwaColorNone;
+    DwmSetWindowAttribute(hwnd, kDwmwaBorderColor, &noBorder, sizeof(noBorder));
+}
+
 bool ApplyWindowBackdrop(HWND hwnd, core::BackdropMode mode, bool isDark, int cornerRadius) {
     if (hwnd == nullptr) {
         return false;
     }
     (void)cornerRadius;
 
-    const BOOL darkFlag = isDark ? TRUE : FALSE;
-    DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkFlag, sizeof(darkFlag));
+    SetWindowImmersiveDarkMode(hwnd, isDark);
 
     // Disable Win11 DWM border and fixed rounding on the layered MainWindow so Direct2D
     // renders crisp 0..24 px anti-aliased corners identically across Windows 10 and Windows 11.
-    const DWORD noRound = static_cast<DWORD>(DWMWCP_DONOTROUND);
-    DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &noRound, sizeof(noRound));
-
-    const COLORREF noBorder = DWMWA_COLOR_NONE;
-    DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &noBorder, sizeof(noBorder));
+    DisableDwmRoundingAndBorder(hwnd);
 
     return (mode == core::BackdropMode::Acrylic || mode == core::BackdropMode::Mica ||
             mode == core::BackdropMode::MicaAlt);

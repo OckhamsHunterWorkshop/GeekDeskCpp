@@ -14,7 +14,6 @@
 #include "version_info.hpp"
 
 #include <commctrl.h>
-#include <dwmapi.h>
 #include <uxtheme.h>
 
 #include <algorithm>
@@ -190,8 +189,7 @@ void SettingsWindow::SyncFromExternalSettings(const core::AppSettings& settings)
 void SettingsWindow::RebuildThemeBrushes() {
     isDark_ = platform::ResolveIsDark(working_.appearance.theme);
     if (hwnd_ != nullptr) {
-        const BOOL darkFlag = isDark_ ? TRUE : FALSE;
-        DwmSetWindowAttribute(hwnd_, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkFlag, sizeof(darkFlag));
+        platform::SetWindowImmersiveDarkMode(hwnd_, isDark_);
         SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }

@@ -22,16 +22,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up MinGW-w64 UCRT64 toolchain
-        uses: msys2/setup-msys2@v2
+      - name: Set up MSVC x64 toolchain
+        uses: ilammy/msvc-dev-cmd@v1
         with:
-          msystem: UCRT64
-          update: false
-          install: >-
-            mingw-w64-ucrt-x86_64-gcc
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-binutils
+          arch: x64
+
+      - name: Ensure Ninja is available
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            $vsNinja = Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja\ninja.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($vsNinja) {
+              $vsNinja.DirectoryName | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            } else {
+              choco install ninja -y --no-progress
+            }
+          }
 
       - name: Determine package version
         id: ver
@@ -41,7 +46,7 @@ jobs:
             $v = $tag.Substring(1)
             $pre = $v.Contains("-") ? "true" : "false"
           } else {
-            $v = "0.1.0-ci"
+            $v = "1.0.0-ci"
             $pre = "true"
           }
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -49,8 +54,7 @@ jobs:
 
       - name: Build, test, audit, soak-check & package
         run: |
-          $env:Path = "C:\msys64\ucrt64\bin;$env:Path"
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version "${{ steps.ver.outputs.version }}"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version "${{ steps.ver.outputs.version }}" -Preset msvc-release
 
       - name: Upload portable artifact
         uses: actions/upload-artifact@v4

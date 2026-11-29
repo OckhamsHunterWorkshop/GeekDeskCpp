@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
-project(GeekDeskCpp VERSION 0.2.2 LANGUAGES C CXX)
+project(GeekDeskCpp VERSION 1.0.0 LANGUAGES C CXX)
 
-set(GEEKDESK_VERSION_SUFFIX "-beta")
+set(GEEKDESK_VERSION_SUFFIX "")
 set(GEEKDESK_VERSION_STR "${PROJECT_VERSION}${GEEKDESK_VERSION_SUFFIX}")
 set(GEEKDESK_GIT_HASH "dev")
 execute_process(
@@ -27,6 +27,10 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+if(MSVC)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endif()
+
 # Third-party C JSON library (compiled separately cleanly without project warnings)
 add_library(geekdesk_yyjson STATIC
     third_party/yyjson/yyjson.c
@@ -40,7 +44,13 @@ target_include_directories(geekdesk_yyjson SYSTEM PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/yyjson
 )
 if(MSVC)
-    target_compile_options(geekdesk_yyjson PRIVATE /W0)
+    target_compile_options(geekdesk_yyjson PRIVATE
+        /W0
+        $<$<CONFIG:Release>:/O1>
+        $<$<CONFIG:Release>:/GL>
+        $<$<CONFIG:Release>:/Gy>
+        $<$<CONFIG:Release>:/Gw>
+    )
 else()
     target_compile_options(geekdesk_yyjson PRIVATE -w)
 endif()
@@ -83,7 +93,18 @@ target_compile_definitions(geekdesk_core PUBLIC
 )
 
 if(MSVC)
-    target_compile_options(geekdesk_core PRIVATE /W4 /WX /utf-8 /EHsc)
+    target_compile_definitions(geekdesk_core PUBLIC _CRT_SECURE_NO_WARNINGS)
+    target_compile_options(geekdesk_core PRIVATE
+        /W4
+        /WX
+        /utf-8
+        /EHsc
+        /permissive-
+        $<$<CONFIG:Release>:/O1>
+        $<$<CONFIG:Release>:/GL>
+        $<$<CONFIG:Release>:/Gy>
+        $<$<CONFIG:Release>:/Gw>
+    )
 else()
     target_compile_options(geekdesk_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
 endif()
@@ -136,7 +157,24 @@ target_link_libraries(GeekDeskCpp PRIVATE
     comctl32
 )
 if(MSVC)
-    target_compile_options(GeekDeskCpp PRIVATE /W4 /WX /utf-8 /EHsc)
+    target_compile_options(GeekDeskCpp PRIVATE
+        /W4
+        /WX
+        /utf-8
+        /EHsc
+        /permissive-
+        $<$<CONFIG:Release>:/O1>
+        $<$<CONFIG:Release>:/GL>
+        $<$<CONFIG:Release>:/Gy>
+        $<$<CONFIG:Release>:/Gw>
+    )
+    target_link_options(GeekDeskCpp PRIVATE
+        /MANIFEST:NO
+        $<$<CONFIG:Release>:/LTCG>
+        $<$<CONFIG:Release>:/OPT:REF>
+        $<$<CONFIG:Release>:/OPT:ICF>
+        $<$<CONFIG:Release>:/INCREMENTAL:NO>
+    )
 elseif(MINGW)
     target_compile_options(GeekDeskCpp PRIVATE -Wall -Wextra -Wpedantic -Werror)
     # Suppress MinGW's bundled default-manifest.o so our custom app.manifest
@@ -176,7 +214,23 @@ target_include_directories(geekdesk_tests SYSTEM PRIVATE
 )
 target_link_libraries(geekdesk_tests PRIVATE geekdesk_core)
 if(MSVC)
-    target_compile_options(geekdesk_tests PRIVATE /W4 /WX /utf-8 /EHsc)
+    target_compile_options(geekdesk_tests PRIVATE
+        /W4
+        /WX
+        /utf-8
+        /EHsc
+        /permissive-
+        $<$<CONFIG:Release>:/O1>
+        $<$<CONFIG:Release>:/GL>
+        $<$<CONFIG:Release>:/Gy>
+        $<$<CONFIG:Release>:/Gw>
+    )
+    target_link_options(geekdesk_tests PRIVATE
+        $<$<CONFIG:Release>:/LTCG>
+        $<$<CONFIG:Release>:/OPT:REF>
+        $<$<CONFIG:Release>:/OPT:ICF>
+        $<$<CONFIG:Release>:/INCREMENTAL:NO>
+    )
 elseif(MINGW)
     target_compile_options(geekdesk_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
     target_link_options(geekdesk_tests PRIVATE
