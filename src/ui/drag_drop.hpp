@@ -10,7 +10,7 @@
 namespace geekdesk::ui {
 
 struct DropTargetCallbacks {
-    std::function<bool(POINT screenPt)> onHover;
+    std::function<bool(POINT screenPt, DWORD allowedEffects, DWORD& outEffect)> onHover;
     std::function<void()> onLeave;
     std::function<void(POINT screenPt, const std::vector<std::filesystem::path>& paths)> onDrop;
 };

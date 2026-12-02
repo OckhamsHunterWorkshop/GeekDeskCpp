@@ -29,9 +29,12 @@ enum class ItemMenuAction : UINT {
     ToggleRunAsAdmin = 3005,
     DeleteItem = 3006,
     RestoreToDesktop = 3007,
+    RenameDiskItem = 3008,
+    DeleteDiskItem = 3009,
     AddFile = 3010,
     AddFolder = 3011,
     AddCustom = 3012,
+    NewDiskFolder = 3013,
     SortCustom = 3020,
     SortCountDesc = 3021,
     SortNameAsc = 3022,
@@ -73,7 +76,10 @@ struct PopupMenuItem {
                                                                 bool runAsAdmin,
                                                                 core::SortOrder currentItemSort,
                                                                 bool englishUi = false,
-                                                                bool canRestoreToDesktop = false);
+                                                                bool canRestoreToDesktop = false,
+                                                                bool allowNewDiskFolder = false,
+                                                                bool canDeleteDiskFile = false,
+                                                                bool targetIsFolder = false);
 
 [[nodiscard]] std::optional<DesktopDropAction> ShowDesktopDropActionMenu(
     HWND owner,

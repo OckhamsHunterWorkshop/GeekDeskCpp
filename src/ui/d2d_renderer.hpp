@@ -100,8 +100,13 @@ struct RenderState {
     int selectedTileIdx = -1;
     int dropHighlightGroupIdx = -1;
     bool dropHighlightGrid = false;
+    int dropHighlightTileIdx = -1;
     int draggingTileIdx = -1;
     int dragTargetTileIdx = -1;
+    float dragTileCursorXDip = -1.0f;
+    float dragTileCursorYDip = -1.0f;
+    float dragTileGrabOffsetXDip = 0.0f;
+    float dragTileGrabOffsetYDip = 0.0f;
     int draggingGroupIdx = -1;
     int dragTargetGroupIdx = -1;
     float dragGroupCursorYDip = -1.0f;

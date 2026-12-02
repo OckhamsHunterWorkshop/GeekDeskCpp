@@ -16,14 +16,15 @@
 
 ## Highlights
 
-- **Zero-Dependency Sub-1 MB Native Binary**: Statically linked MSVC C++20 (`/MT` + `/O1 /GL /LTCG /OPT:REF /OPT:ICF`) executable at **964 KB** (`987,136` bytes; portable ZIP ~**518 KB**). No `VCRUNTIME`/`MSVCP`, `.NET`, WebView2, or third-party DLLs required, and **0 MB VRAM** (zero D3D11/DXGI hardware GPU driver loading).
+- **Zero-Dependency ~1 MB Native Binary**: Statically linked MSVC C++20 (`/MT` + `/O1 /GL /LTCG /OPT:REF /OPT:ICF`) executable at **~1.00 MB** (`1,043,968` bytes; portable ZIP ~**543 KB**). No `VCRUNTIME`/`MSVCP`, `.NET`, WebView2, or third-party DLLs required, and **0 MB VRAM** (zero D3D11/DXGI hardware GPU driver loading).
 - **Isolated System File Dialogs (`--dialog-helper`)**: Native Windows Open/Save/Folder dialogs execute in an ephemeral child process via pipes and exit immediately after selection—preventing `explorerframe.dll`, `d3d11`/`dxgi`, and third-party cloud shell extensions (OneDrive, Adobe, etc.) from bloating or destabilizing the main launcher process.
 - **Unified Win10 / Win11 Layered Compositing (Mode A)**: Built on `WS_EX_LAYERED` + `UpdateLayeredWindow` + Direct2D Software (WARP), supporting real **Acrylic**, wallpaper-blurred **Mica / MicaAlt**, custom wallpapers & gradients, `0–24 px` anti-aliased corner radius, card opacity, and live **UI font family / size** tuning.
 - **Desktop Drag-and-Drop Archiving & On-Demand Rename Recovery**:
   - Dropping shortcuts, files, or folders from the User Desktop (including OneDrive Desktop) or Public Desktop automatically pops a lightweight 2-choice menu: **Move to Archive (Clean Desktop)** or **Add Entry Only (Keep on Desktop)**—asking once per batch drop;
   - Physical files are moved safely via native Windows `IFileOperation` into `<ArchiveDir>\<GroupName>\` (supporting Public Desktop UAC elevation and collision renaming). Renaming, moving across groups, or removing entries inside GeekDeskCpp never deletes original files, and right-clicking archived items offers one-click **Restore to Desktop**;
   - **On-Demand NTFS File ID Recovery & Missing-File Guidance**: With **0% background scanning**, renaming or moving a tracked file/folder on the same NTFS volume automatically resolves its new path and updates default filenames on click; files moved to the Recycle Bin or permanently deleted are safely intercepted with a themed guidance dialog (**Relocate / Remove / Cancel**);
-  - **Intuitive Everyday Interaction**: **Double-click to launch** by default (single-click mode remains optional in Settings), clean **object vs. blank-area separation** for group and item right-click menus, sidebar bottom quick-action buttons (**`+ Group` / `Link`**), and timer-free cursor-following group drag reordering (in-place ghosting, insertion bar, and floating preview);
+  - **Intuitive Everyday Interaction**: **Double-click to launch** by default (single-click mode remains optional in Settings), clean **object vs. blank-area separation** for group and item right-click menus, sidebar bottom quick-action buttons (**`+ Group` / `Link`**), timer-free cursor-following group & tile drag ghost previews, and `16ms` (~60fps) frame coalescing for smooth wheel switching;
+  - **In-Window Folder Dragging & Direct File Management**: In both regular groups and linked-folder groups, drag files or folders directly onto another folder tile (or drop from Explorer onto a folder tile) to move them on disk via Windows `IFileOperation` with `Ctrl+Z` undo, create subfolders (`New Folder...`), rename (`Rename...` / `F2`, preserving `.lnk`/`.url` extensions and selecting filename stems only), and safely delete to the Windows Recycle Bin (`Delete` with confirmation);
   - **2-line wrapped item labels** with strict horizontal icon alignment across every row;
   - Unified dark/light Direct2D rounded popup menus across groups, items, and tray; **Open File Location** uses native `SHOpenFolderAndSelectItems` to jump straight to the real `.exe` location;
   - Global hotkey (default `Ctrl+Q`) and middle-mouse toggle aligned to the cursor's top-left corner, consistent column counts across mixed-DPI monitors, and toolbar hover tooltips.
@@ -37,11 +38,11 @@
 
 | Metric | Measured Result |
 | :--- | :--- |
-| Single-File Executable Size | `GeekDeskCpp.exe` **964 KB** (`987,136` bytes, MSVC `/MT`; portable ZIP ~**518 KB**) |
+| Single-File Executable Size | `GeekDeskCpp.exe` **~1.00 MB** (`1,043,968` bytes, MSVC `/MT`; portable ZIP ~**543 KB**) |
 | External Dependencies (`dumpbin /dependents`) | Standard Windows system DLLs only; **no** `VCRUNTIME`/`MSVCP` runtime DLLs, **no** GPU UMD, **no** `Everything*.dll` |
-| Cold Startup + First Frame (`--smoke-ui`) | Private Bytes **11.27 MB** (~**25.54 MB** Working Set) |
+| Cold Startup + First Frame (`--smoke-ui`) | Private Bytes **11.74 MB** (~**25.85 MB** Working Set) |
 | Catalog Load & Index (9 groups / 78 items) | **~15 ms** |
-| 200-Cycle Headless Soak (`--soak-test 200`) | GDI `62 -> 69`, USER `48 -> 49`, Handles `343 -> 343`, Private Bytes `14.28 MB -> 15.03 MB` (zero leaks) |
+| 200-Cycle Headless Soak (`--soak-test 200`) | GDI `63 -> 69`, USER `48 -> 49`, Handles `341 -> 341`, Private Bytes `13.60 MB -> 15.43 MB` (zero leaks) |
 | Daily Idle Footprint (78 items + icon cache) | **~22–26 MB** Private Bytes (stays clean even after browsing files), **0%** idle CPU, **0 MB** VRAM |
 
 ---

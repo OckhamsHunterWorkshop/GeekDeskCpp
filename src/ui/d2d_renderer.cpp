@@ -1017,7 +1017,9 @@ bool D2DRenderer::RenderToLayeredWindow(HWND hwnd,
         const bool isDragSrc = (static_cast<int>(i) == state.draggingGroupIdx);
         const bool isActive = (!state.isSearchActive && i == state.activeGroupIndex);
         const bool isHovered = (static_cast<int>(i) == state.hoveredGroupIdx);
-        const bool isDropHit = (static_cast<int>(i) == state.dropHighlightGroupIdx);
+        const bool isDropHit = (static_cast<int>(i) == state.dropHighlightGroupIdx) ||
+                               (state.draggingTileIdx >= 0 &&
+                                static_cast<int>(i) == state.dragTargetGroupIdx);
         const float rowAlpha = isDragSrc ? 0.30f : 1.0f;
         if (isActive || isHovered || isDropHit) {
             solidBrush_->SetColor(
@@ -1192,11 +1194,18 @@ bool D2DRenderer::RenderToLayeredWindow(HWND hwnd,
             const bool isSelected = (static_cast<int>(i) == state.selectedTileIdx);
             const bool isHovered = (static_cast<int>(i) == state.hoveredTileIdx);
             const bool isDragSrc = (static_cast<int>(i) == state.draggingTileIdx);
-            if (isSelected || isHovered || isDragSrc) {
-                const ColorRgba fill = isSelected ? pal.tileSelectedBg : pal.tileHoverBg;
-                solidBrush_->SetColor(ToD2D(fill, isDragSrc ? 0.55f : 1.0f));
+            const bool isDropTarget = (static_cast<int>(i) == state.dropHighlightTileIdx);
+            const float srcAlpha = isDragSrc ? 0.30f : 1.0f;
+            if (isDropTarget || isSelected || isHovered || isDragSrc) {
+                const ColorRgba fill =
+                    (isDropTarget || isSelected) ? pal.tileSelectedBg : pal.tileHoverBg;
+                solidBrush_->SetColor(ToD2D(fill, isDragSrc ? 0.35f : 1.0f));
                 dcTarget_->FillRoundedRectangle(ToRounded(tile, 8.0f, 8.0f), solidBrush_.Get());
-                if (isSelected) {
+                if (isDropTarget) {
+                    solidBrush_->SetColor(ToD2D(pal.accent));
+                    dcTarget_->DrawRoundedRectangle(ToRounded(tile, 8.0f, 8.0f),
+                                                    solidBrush_.Get(), 2.0f);
+                } else if (isSelected && !isDragSrc) {
                     solidBrush_->SetColor(ToD2D(pal.accent, 0.7f));
                     dcTarget_->DrawRoundedRectangle(ToRounded(tile, 8.0f, 8.0f),
                                                     solidBrush_.Get(), 1.2f);
@@ -1229,13 +1238,14 @@ bool D2DRenderer::RenderToLayeredWindow(HWND hwnd,
                                    ? GetOrUploadIconBitmap(*view.item, *state.iconCache)
                                    : nullptr;
             if (bmp != nullptr) {
-                dcTarget_->DrawBitmap(bmp, iconRect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+                dcTarget_->DrawBitmap(bmp, iconRect, srcAlpha,
+                                      D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
             } else {
-                solidBrush_->SetColor(ToD2D(pal.tileHoverBg));
+                solidBrush_->SetColor(ToD2D(pal.tileHoverBg, srcAlpha));
                 dcTarget_->FillRoundedRectangle(
                     D2D1_ROUNDED_RECT{iconRect, 10.0f, 10.0f}, solidBrush_.Get());
                 const std::wstring badge = BuildInitialBadge(view.item->name);
-                solidBrush_->SetColor(ToD2D(pal.accent));
+                solidBrush_->SetColor(ToD2D(pal.accent, srcAlpha));
                 dcTarget_->DrawTextW(badge.data(), static_cast<UINT32>(badge.size()),
                                      badgeFmt_.Get(), iconRect, solidBrush_.Get());
             }
@@ -1243,10 +1253,10 @@ bool D2DRenderer::RenderToLayeredWindow(HWND hwnd,
             if (view.item->runAsAdmin) {
                 const D2D1_RECT_F shield{iconRect.right - 12.0f, iconRect.bottom - 12.0f,
                                          iconRect.right, iconRect.bottom};
-                solidBrush_->SetColor(ToD2D(pal.badgeBg));
+                solidBrush_->SetColor(ToD2D(pal.badgeBg, srcAlpha));
                 dcTarget_->FillRoundedRectangle(D2D1_ROUNDED_RECT{shield, 3.0f, 3.0f},
                                                 solidBrush_.Get());
-                solidBrush_->SetColor(ToD2D(pal.badgeText));
+                solidBrush_->SetColor(ToD2D(pal.badgeText, srcAlpha));
                 dcTarget_->DrawLine(D2D1_POINT_2F{shield.left + 6.0f, shield.top + 3.0f},
                                     D2D1_POINT_2F{shield.left + 6.0f, shield.bottom - 3.0f},
                                     solidBrush_.Get(), 1.5f);
@@ -1259,14 +1269,114 @@ bool D2DRenderer::RenderToLayeredWindow(HWND hwnd,
                 const D2D1_RECT_F labelRect{tile.left + 3.0f, iconRect.bottom + 5.0f,
                                             tile.right - 3.0f, tile.bottom - 3.0f};
                 const std::wstring wTitle = core::utf8::Utf8ToWide(view.item->name);
-                solidBrush_->SetColor(ToD2D(pal.textPrimary));
+                solidBrush_->SetColor(ToD2D(pal.textPrimary, isDragSrc ? 0.35f : 1.0f));
                 dcTarget_->DrawTextW(wTitle.data(), static_cast<UINT32>(wTitle.size()),
                                      itemTitleFmt_.Get(), labelRect, solidBrush_.Get());
+            }
+
+            if (isDropTarget) {
+                const float pillW = enUi ? 40.0f : 34.0f;
+                const D2D1_RECT_F pill{tile.right - pillW - 4.0f, tile.top + 4.0f,
+                                       tile.right - 4.0f, tile.top + 20.0f};
+                solidBrush_->SetColor(ToD2D(pal.accent));
+                dcTarget_->FillRoundedRectangle(D2D1_ROUNDED_RECT{pill, 8.0f, 8.0f},
+                                                solidBrush_.Get());
+                const std::wstring pillText = enUi ? L"Move" : L"\u79FB\u5165";
+                solidBrush_->SetColor(ToD2D(pal.badgeText));
+                dcTarget_->DrawTextW(pillText.data(), static_cast<UINT32>(pillText.size()),
+                                     sidebarBtnFmt_.Get(), pill, solidBrush_.Get());
             }
         }
     }
 
     dcTarget_->PopAxisAlignedClip();
+
+    if (state.draggingTileIdx >= 0 &&
+        static_cast<std::size_t>(state.draggingTileIdx) < state.displayedItems->size() &&
+        state.dragTileCursorXDip >= 0.0f && state.dragTileCursorYDip >= 0.0f) {
+        const auto srcIdx = static_cast<std::size_t>(state.draggingTileIdx);
+        const auto& srcView = (*state.displayedItems)[srcIdx];
+        if (srcView.item != nullptr) {
+            const float iconDrawSize =
+                static_cast<float>(std::clamp(app.iconSize, 28, 96));
+            const float ghostW =
+                (srcIdx < outLayout.tileRects.size() && outLayout.tileRects[srcIdx].Width() > 1.0f)
+                    ? outLayout.tileRects[srcIdx].Width()
+                    : 88.0f;
+            const float ghostH =
+                (srcIdx < outLayout.tileRects.size() && outLayout.tileRects[srcIdx].Height() > 1.0f)
+                    ? outLayout.tileRects[srcIdx].Height()
+                    : 92.0f;
+
+            const float halfW = ghostW * 0.5f;
+            const float halfH = ghostH * 0.5f;
+            const float minCx = halfW + 4.0f;
+            const float maxCx = std::max(minCx, outLayout.widthDip - halfW - 4.0f);
+            const float minCy = halfH + 4.0f;
+            const float maxCy = std::max(minCy, outLayout.heightDip - halfH - 4.0f);
+            const float cx =
+                std::clamp(state.dragTileCursorXDip - state.dragTileGrabOffsetXDip, minCx, maxCx);
+            const float cy =
+                std::clamp(state.dragTileCursorYDip - state.dragTileGrabOffsetYDip, minCy, maxCy);
+
+            const RectDip ghostTile{cx - halfW, cy - halfH, cx + halfW, cy + halfH};
+            const RectDip shadowTile{ghostTile.left + 2.0f, ghostTile.top + 4.0f,
+                                     ghostTile.right + 2.0f, ghostTile.bottom + 4.0f};
+            solidBrush_->SetColor(
+                ToD2D(ColorRgba{0.0f, 0.0f, 0.0f, pal.isDark ? 0.42f : 0.18f}));
+            dcTarget_->FillRoundedRectangle(ToRounded(shadowTile, 8.0f, 8.0f), solidBrush_.Get());
+
+            const ColorRgba ghostBg = pal.isDark ? ColorRgba{0.16f, 0.22f, 0.34f, 0.90f}
+                                                 : ColorRgba{1.0f, 1.0f, 1.0f, 0.92f};
+            solidBrush_->SetColor(ToD2D(ghostBg));
+            dcTarget_->FillRoundedRectangle(ToRounded(ghostTile, 8.0f, 8.0f), solidBrush_.Get());
+            solidBrush_->SetColor(ToD2D(pal.accent));
+            dcTarget_->DrawRoundedRectangle(ToRounded(ghostTile, 8.0f, 8.0f), solidBrush_.Get(),
+                                            1.5f);
+
+            const float gIconLeft = ghostTile.left + (ghostTile.Width() - iconDrawSize) * 0.5f;
+            const float gIconTop = ghostTile.top + 8.0f;
+            const D2D1_RECT_F gIconRect{gIconLeft, gIconTop, gIconLeft + iconDrawSize,
+                                        gIconTop + iconDrawSize};
+            ID2D1Bitmap* gBmp = (state.iconCache != nullptr)
+                                    ? GetOrUploadIconBitmap(*srcView.item, *state.iconCache)
+                                    : nullptr;
+            if (gBmp != nullptr) {
+                dcTarget_->DrawBitmap(gBmp, gIconRect, 0.95f,
+                                      D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+            } else {
+                solidBrush_->SetColor(ToD2D(pal.tileHoverBg));
+                dcTarget_->FillRoundedRectangle(
+                    D2D1_ROUNDED_RECT{gIconRect, 10.0f, 10.0f}, solidBrush_.Get());
+                const std::wstring badge = BuildInitialBadge(srcView.item->name);
+                solidBrush_->SetColor(ToD2D(pal.accent));
+                dcTarget_->DrawTextW(badge.data(), static_cast<UINT32>(badge.size()),
+                                     badgeFmt_.Get(), gIconRect, solidBrush_.Get());
+            }
+
+            if (app.showItemTitle) {
+                const D2D1_RECT_F gLabelRect{ghostTile.left + 3.0f, gIconRect.bottom + 5.0f,
+                                             ghostTile.right - 3.0f, ghostTile.bottom - 3.0f};
+                const std::wstring wTitle = core::utf8::Utf8ToWide(srcView.item->name);
+                solidBrush_->SetColor(ToD2D(pal.textPrimary));
+                dcTarget_->DrawTextW(wTitle.data(), static_cast<UINT32>(wTitle.size()),
+                                     itemTitleFmt_.Get(), gLabelRect, solidBrush_.Get());
+            }
+
+            if (state.dropHighlightTileIdx >= 0 || state.dragTargetGroupIdx >= 0) {
+                const float pillW = enUi ? 48.0f : 42.0f;
+                const D2D1_RECT_F pill{ghostTile.right - pillW - 4.0f, ghostTile.bottom - 20.0f,
+                                       ghostTile.right - 4.0f, ghostTile.bottom - 4.0f};
+                solidBrush_->SetColor(ToD2D(pal.accent));
+                dcTarget_->FillRoundedRectangle(D2D1_ROUNDED_RECT{pill, 8.0f, 8.0f},
+                                                solidBrush_.Get());
+                const std::wstring pillText = enUi ? L"+ Move" : L"+ \u79FB\u5165";
+                solidBrush_->SetColor(ToD2D(pal.badgeText));
+                dcTarget_->DrawTextW(pillText.data(), static_cast<UINT32>(pillText.size()),
+                                     sidebarBtnFmt_.Get(), pill, solidBrush_.Get());
+            }
+        }
+    }
 
     if (outLayout.maxScrollDip > 1.0f) {
         solidBrush_->SetColor(ToD2D(pal.textSecondary, 0.35f));

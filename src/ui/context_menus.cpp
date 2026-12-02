@@ -517,7 +517,10 @@ std::optional<ItemMenuAction> ShowItemContextMenu(HWND owner,
                                                   bool runAsAdmin,
                                                   core::SortOrder currentItemSort,
                                                   bool englishUi,
-                                                  bool canRestoreToDesktop) {
+                                                  bool canRestoreToDesktop,
+                                                  bool allowNewDiskFolder,
+                                                  bool canDeleteDiskFile,
+                                                  bool targetIsFolder) {
     std::vector<PopupMenuItem> items;
     if (clickedOnItem) {
         items.push_back({static_cast<UINT>(ItemMenuAction::OpenItem),
@@ -531,24 +534,47 @@ std::optional<ItemMenuAction> ShowItemContextMenu(HWND owner,
                              englishUi ? L"Restore to Desktop" : L"\u79FB\u56DE\u684C\u9762"});
         }
         items.push_back({0, L"", true, false, false});
+        items.push_back({static_cast<UINT>(ItemMenuAction::RenameDiskItem),
+                         englishUi ? L"Rename..." : L"\u91CD\u547D\u540D..."});
         items.push_back({static_cast<UINT>(ItemMenuAction::EditItem),
                          englishUi ? L"Properties..." : L"\u7F16\u8F91\u5C5E\u6027..."});
         items.push_back({static_cast<UINT>(ItemMenuAction::ToggleRunAsAdmin),
                          englishUi ? L"Always Run as Admin" : L"\u9ED8\u8BA4\u4EE5\u7BA1\u7406\u5458\u6743\u9650\u542F\u52A8",
                          false, true, runAsAdmin});
+
+        const std::wstring deleteDiskLabel =
+            targetIsFolder
+                ? (englishUi ? L"Delete Folder (Recycle Bin)..."
+                             : L"\u5220\u9664\u6587\u4EF6\u5939\uFF08\u79FB\u81F3\u56DE\u6536\u7AD9\uFF09...")
+                : (englishUi ? L"Delete File (Recycle Bin)..."
+                             : L"\u5220\u9664\u6587\u4EF6\uFF08\u79FB\u81F3\u56DE\u6536\u7AD9\uFF09...");
         if (isManualGroup) {
             items.push_back({0, L"", true, false, false});
             items.push_back({static_cast<UINT>(ItemMenuAction::DeleteItem),
                              englishUi ? L"Remove from Group" : L"\u4ECE\u5206\u7EC4\u79FB\u9664"});
+            if (canDeleteDiskFile) {
+                items.push_back({static_cast<UINT>(ItemMenuAction::DeleteDiskItem), deleteDiskLabel});
+            }
+        } else {
+            items.push_back({0, L"", true, false, false});
+            items.push_back({static_cast<UINT>(ItemMenuAction::DeleteDiskItem), deleteDiskLabel});
         }
     } else {
         if (isManualGroup) {
+            if (allowNewDiskFolder) {
+                items.push_back({static_cast<UINT>(ItemMenuAction::NewDiskFolder),
+                                 englishUi ? L"New Folder..." : L"\u65B0\u5EFA\u6587\u4EF6\u5939..."});
+            }
             items.push_back({static_cast<UINT>(ItemMenuAction::AddFile),
                              englishUi ? L"Add File / App..." : L"\u6DFB\u52A0\u6587\u4EF6 / \u5E94\u7528..."});
             items.push_back({static_cast<UINT>(ItemMenuAction::AddFolder),
                              englishUi ? L"Add Folder..." : L"\u6DFB\u52A0\u6587\u4EF6\u5939..."});
             items.push_back({static_cast<UINT>(ItemMenuAction::AddCustom),
                              englishUi ? L"Add URL / Custom..." : L"\u6DFB\u52A0\u7F51\u5740 / \u81EA\u5B9A\u4E49\u6761\u76EE..."});
+            items.push_back({0, L"", true, false, false});
+        } else if (allowNewDiskFolder) {
+            items.push_back({static_cast<UINT>(ItemMenuAction::NewDiskFolder),
+                             englishUi ? L"New Folder..." : L"\u65B0\u5EFA\u6587\u4EF6\u5939..."});
             items.push_back({0, L"", true, false, false});
         }
 

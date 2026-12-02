@@ -7,6 +7,7 @@
 #include "core/file_identity.hpp"
 #include "core/folder_sync.hpp"
 #include "core/hotkey_parser.hpp"
+#include "core/linked_folder_ops.hpp"
 #include "core/models.hpp"
 #include "core/pinyin.hpp"
 #include "core/placement_math.hpp"
@@ -909,4 +910,143 @@ TEST_CASE("file identity tracks same-volume renames, rejects deleted files and r
     REQUIRE(parsedCat.value.groups[0].items.size() == 1);
     REQUIRE(parsedCat.value.groups[0].items[0].fileId.has_value());
     CHECK(*parsedCat.value.groups[0].items[0].fileId == *captured);
+}
+
+TEST_CASE("linked folder entry name validation, rename seed, and move safety") {
+    CHECK(ValidateWindowsEntryName("\xE5\xB9\xB2\xE9\x83\xA8\xE5\xAD\xA6\xE9\x99\xA2") ==
+          EntryNameValidation::Ok);
+    CHECK(ValidateWindowsEntryName("Invoice-27337722.pdf") == EntryNameValidation::Ok);
+    CHECK(ValidateWindowsEntryName("   ") == EntryNameValidation::Empty);
+    CHECK(ValidateWindowsEntryName(".") == EntryNameValidation::DotOrDotDot);
+    CHECK(ValidateWindowsEntryName("..") == EntryNameValidation::DotOrDotDot);
+    CHECK(ValidateWindowsEntryName("report.") == EntryNameValidation::TrailingDotOrSpace);
+    CHECK(ValidateWindowsEntryName("a/b") == EntryNameValidation::InvalidChars);
+    CHECK(ValidateWindowsEntryName("bad*name") == EntryNameValidation::InvalidChars);
+    CHECK(ValidateWindowsEntryName("CON") == EntryNameValidation::ReservedDeviceName);
+    CHECK(ValidateWindowsEntryName("nul.txt") == EntryNameValidation::ReservedDeviceName);
+
+    const auto pdfSeed = BuildRenameDialogSeed(L"W:\\Desktop\\Invoice-27337722.pdf", false);
+    CHECK(pdfSeed.initialUtf8 == "Invoice-27337722.pdf");
+    CHECK(pdfSeed.selectEndUtf16 == 16);
+    CHECK(pdfSeed.preservedExtension.empty());
+
+    const auto lnkSeed = BuildRenameDialogSeed(L"W:\\Desktop\\WeChat.lnk", false);
+    CHECK(lnkSeed.initialUtf8 == "WeChat");
+    CHECK(lnkSeed.selectEndUtf16 == -1);
+    CHECK(lnkSeed.preservedExtension == ".lnk");
+
+    const auto dirSeed = BuildRenameDialogSeed(L"W:\\Desktop\\\x5E72\x90E8\x5B66\x9662", true);
+    CHECK(dirSeed.initialUtf8 == "\xE5\xB9\xB2\xE9\x83\xA8\xE5\xAD\xA6\xE9\x99\xA2");
+    CHECK(dirSeed.selectEndUtf16 == -1);
+
+    const auto resLnk = ResolveRenamedEntryFileName(L"W:\\Desktop\\WeChat.lnk", false, "Weixin");
+    CHECK(resLnk.validation == EntryNameValidation::Ok);
+    CHECK(resLnk.finalFileNameUtf8 == "Weixin.lnk");
+    CHECK_FALSE(resLnk.sameName);
+
+    const auto resCase = ResolveRenamedEntryFileName(L"W:\\Desktop\\ai", true, "AI");
+    CHECK(resCase.validation == EntryNameValidation::Ok);
+    CHECK(resCase.finalFileNameUtf8 == "AI");
+    CHECK(resCase.caseOnlyChange);
+    CHECK_FALSE(resCase.sameName);
+
+    const auto resSame = ResolveRenamedEntryFileName(L"W:\\Desktop\\AI", true, "AI");
+    CHECK(resSame.validation == EntryNameValidation::Ok);
+    CHECK(resSame.sameName);
+
+    CHECK(CanMoveIntoFolder(L"W:\\Desktop\\Invoice.pdf", L"W:\\Desktop\\Other"));
+    CHECK(CanMoveIntoFolder(L"W:\\Desktop\\SubA", L"W:\\Desktop\\SubB"));
+    CHECK_FALSE(CanMoveIntoFolder(L"W:\\Desktop\\SubA", L"W:\\Desktop\\SubA"));
+    CHECK_FALSE(CanMoveIntoFolder(L"W:\\Desktop\\SubA", L"W:\\Desktop\\SubA\\Nested"));
+    CHECK_FALSE(CanMoveIntoFolder(L"W:\\Desktop\\SubA\\Invoice.pdf", L"W:\\Desktop\\SubA"));
+
+    TempDirGuard dir("suggest_folder");
+    const std::string first = SuggestNewFolderName(dir.path, "New Folder");
+    CHECK(first == "New Folder");
+    std::filesystem::create_directories(dir.path / utf8::PathFromUtf8(first));
+    const std::string second = SuggestNewFolderName(dir.path, "New Folder");
+    CHECK(second == "New Folder (2)");
+    std::filesystem::create_directories(dir.path / utf8::PathFromUtf8(second));
+    CHECK(SuggestNewFolderName(dir.path, "New Folder") == "New Folder (3)");
+}
+
+TEST_CASE("manual group physical entry resolution, rename policy, and folder drop zones") {
+    TempDirGuard dir("manual_ops");
+    const std::filesystem::path archiveRoot = dir.path / L"Archive";
+    const std::filesystem::path subDir = archiveRoot / L"Docs";
+    const std::filesystem::path lnkFile = dir.path / L"WeChat.lnk";
+    const std::filesystem::path realExe = dir.path / L"WeChat.exe";
+    const std::filesystem::path pdfFile = dir.path / L"Invoice.pdf";
+    const std::filesystem::path archivedExe = subDir / L"Tool.exe";
+    std::filesystem::create_directories(subDir);
+    REQUIRE(geekdesk::storage::WriteFileAtomic(lnkFile, "lnk").ok);
+    REQUIRE(geekdesk::storage::WriteFileAtomic(realExe, "exe").ok);
+    REQUIRE(geekdesk::storage::WriteFileAtomic(pdfFile, "pdf").ok);
+    REQUIRE(geekdesk::storage::WriteFileAtomic(archivedExe, "exe").ok);
+
+    LaunchItem lnkItem;
+    lnkItem.id = "1";
+    lnkItem.name = "WeChat";
+    lnkItem.kind = ItemKind::File;
+    lnkItem.targetPath = utf8::PathToUtf8(realExe);
+    lnkItem.lnkPath = utf8::PathToUtf8(lnkFile);
+    const auto physLnk = ResolvePhysicalDiskEntry(lnkItem);
+    REQUIRE(physLnk.has_value());
+    CHECK(physLnk->isFromLnkPath);
+    CHECK_FALSE(physLnk->isDirectory);
+    CHECK(physLnk->path.filename().wstring() == L"WeChat.lnk");
+    CHECK(ShouldRenameOnDiskInManualGroup(*physLnk, archiveRoot));
+
+    LaunchItem exeItem;
+    exeItem.id = "2";
+    exeItem.name = "WeChat";
+    exeItem.kind = ItemKind::File;
+    exeItem.targetPath = utf8::PathToUtf8(realExe);
+    const auto physExe = ResolvePhysicalDiskEntry(exeItem);
+    REQUIRE(physExe.has_value());
+    CHECK_FALSE(physExe->isFromLnkPath);
+    CHECK_FALSE(ShouldRenameOnDiskInManualGroup(*physExe, archiveRoot));
+
+    LaunchItem archExeItem;
+    archExeItem.id = "3";
+    archExeItem.name = "Tool";
+    archExeItem.kind = ItemKind::File;
+    archExeItem.targetPath = utf8::PathToUtf8(archivedExe);
+    const auto physArchExe = ResolvePhysicalDiskEntry(archExeItem);
+    REQUIRE(physArchExe.has_value());
+    CHECK(ShouldRenameOnDiskInManualGroup(*physArchExe, archiveRoot));
+
+    LaunchItem pdfItem;
+    pdfItem.id = "4";
+    pdfItem.name = "Invoice.pdf";
+    pdfItem.kind = ItemKind::File;
+    pdfItem.targetPath = utf8::PathToUtf8(pdfFile);
+    const auto physPdf = ResolvePhysicalDiskEntry(pdfItem);
+    REQUIRE(physPdf.has_value());
+    CHECK(ShouldRenameOnDiskInManualGroup(*physPdf, archiveRoot));
+
+    LaunchItem dirItem;
+    dirItem.id = "5";
+    dirItem.name = "Docs";
+    dirItem.kind = ItemKind::Folder;
+    dirItem.targetPath = utf8::PathToUtf8(subDir);
+    const auto physDir = ResolvePhysicalDiskEntry(dirItem);
+    REQUIRE(physDir.has_value());
+    CHECK(physDir->isDirectory);
+    CHECK(ShouldRenameOnDiskInManualGroup(*physDir, std::nullopt));
+
+    LaunchItem urlItem;
+    urlItem.id = "6";
+    urlItem.name = "Example";
+    urlItem.kind = ItemKind::Url;
+    urlItem.targetPath = "https://example.com";
+    CHECK_FALSE(ResolvePhysicalDiskEntry(urlItem).has_value());
+
+    CHECK(ClassifyFolderTileDropZone(10.0f, 0.0f, 100.0f) == TileDropZone::ReorderBefore);
+    CHECK(ClassifyFolderTileDropZone(21.9f, 0.0f, 100.0f) == TileDropZone::ReorderBefore);
+    CHECK(ClassifyFolderTileDropZone(23.0f, 0.0f, 100.0f) == TileDropZone::MoveIntoFolder);
+    CHECK(ClassifyFolderTileDropZone(50.0f, 0.0f, 100.0f) == TileDropZone::MoveIntoFolder);
+    CHECK(ClassifyFolderTileDropZone(77.0f, 0.0f, 100.0f) == TileDropZone::MoveIntoFolder);
+    CHECK(ClassifyFolderTileDropZone(78.1f, 0.0f, 100.0f) == TileDropZone::ReorderAfter);
+    CHECK(ClassifyFolderTileDropZone(95.0f, 0.0f, 100.0f) == TileDropZone::ReorderAfter);
 }

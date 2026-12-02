@@ -6,6 +6,7 @@
 #include "core/file_identity.hpp"
 #include "core/folder_sync.hpp"
 #include "core/i18n.hpp"
+#include "core/linked_folder_ops.hpp"
 #include "core/placement_math.hpp"
 #include "core/utf8.hpp"
 #include "platform/autostart.hpp"
@@ -14,6 +15,7 @@
 #include "platform/dpi_helper.hpp"
 #include "platform/file_dialogs.hpp"
 #include "platform/fullscreen_detector.hpp"
+#include "platform/shell_file_ops.hpp"
 #include "platform/shell_launcher.hpp"
 #include "platform/shortcut_resolver.hpp"
 #include "resource.h"
@@ -52,6 +54,9 @@ constexpr UINT kMsgRender = WM_APP + 104;
 constexpr UINT_PTR kTimerCaret = 1;
 constexpr UINT_PTR kTimerHoverGroup = 2;
 constexpr UINT_PTR kTimerResumeRecover = 3;
+constexpr UINT_PTR kTimerRenderThrottle = 4;
+
+constexpr std::uint64_t kMinRenderIntervalMs = 16;
 
 struct ModalGuard {
     int& depth;
@@ -352,15 +357,16 @@ bool MainWindow::Create(HINSTANCE hInstance, bool registerSystemHooks) {
 
         // Register external OLE drop target (CF_HDROP) & start LinkedFolder real-time watcher
         DropTargetCallbacks dtCb;
-        dtCb.onHover = [this](POINT screenPt) {
+        dtCb.onHover = [this](POINT screenPt, DWORD allowedEffects, DWORD& outEffect) {
             bool accepted = false;
-            HandleExternalDropHover(screenPt, accepted);
+            HandleExternalDropHover(screenPt, allowedEffects, outEffect, accepted);
             return accepted;
         };
         dtCb.onLeave = [this]() {
-            if (dropHighlightGroupIdx_ != -1 || dropHighlightGrid_) {
+            if (dropHighlightGroupIdx_ != -1 || dropHighlightGrid_ || dropHighlightTileIdx_ != -1) {
                 dropHighlightGroupIdx_ = -1;
                 dropHighlightGrid_ = false;
+                dropHighlightTileIdx_ = -1;
                 RequestRender();
             }
         };
@@ -451,9 +457,11 @@ void MainWindow::HideWindow() {
         return;
     }
     renderPending_ = false;
+    renderTimerArmed_ = false;
     UpdateHeaderTooltip(HeaderButton::None);
     KillTimer(hwnd_, kTimerCaret);
     KillTimer(hwnd_, kTimerHoverGroup);
+    KillTimer(hwnd_, kTimerRenderThrottle);
     imeCompWide_.clear();
     if (HIMC himc = ImmGetContext(hwnd_); himc != nullptr) {
         ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
@@ -855,13 +863,22 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         } else if (wParam == kTimerResumeRecover) {
             KillTimer(hwnd_, kTimerResumeRecover);
             RefreshHooksAndTray();
+        } else if (wParam == kTimerRenderThrottle) {
+            KillTimer(hwnd_, kTimerRenderThrottle);
+            renderTimerArmed_ = false;
+            if (IsWindowVisible(hwnd_)) {
+                (void)PresentLayeredFrame();
+            }
         }
         return 0;
 
     case WM_DESTROY:
+        renderPending_ = false;
+        renderTimerArmed_ = false;
         KillTimer(hwnd_, kTimerCaret);
         KillTimer(hwnd_, kTimerHoverGroup);
         KillTimer(hwnd_, kTimerResumeRecover);
+        KillTimer(hwnd_, kTimerRenderThrottle);
         if (wtsRegistered_) {
             WTSUnRegisterSessionNotification(hwnd_);
             wtsRegistered_ = false;
@@ -886,12 +903,19 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 void MainWindow::RequestRender() {
-    if (hwnd_ == nullptr || !IsWindowVisible(hwnd_)) {
+    if (hwnd_ == nullptr || !IsWindowVisible(hwnd_) || renderPending_ || renderTimerArmed_) {
         return;
     }
-    if (!renderPending_) {
+    const std::uint64_t now = GetTickCount64();
+    const std::uint64_t elapsed = (now >= lastRenderTickMs_) ? (now - lastRenderTickMs_) : 0;
+    if (elapsed >= kMinRenderIntervalMs) {
         renderPending_ = true;
         PostMessageW(hwnd_, kMsgRender, 0, 0);
+    } else {
+        renderTimerArmed_ = true;
+        const UINT delayMs =
+            static_cast<UINT>(std::max<std::uint64_t>(1, kMinRenderIntervalMs - elapsed));
+        SetTimer(hwnd_, kTimerRenderThrottle, delayMs, nullptr);
     }
 }
 
@@ -933,10 +957,22 @@ bool MainWindow::PresentLayeredFrame() {
     state.hoveredGroupIdx = hoveredGroupIdx_;
     state.hoveredTileIdx = hoveredTileIdx_;
     state.selectedTileIdx = selectedTileIdx_;
+    const bool activeIsManual =
+        (activeGroupIndex_ < catalog_.groups.size() &&
+         catalog_.groups[activeGroupIndex_].kind == core::GroupKind::Manual);
+    const bool tileDragActive = (dragActive_ && dragCandidate_ == DragKind::Tile);
     state.dropHighlightGroupIdx = dropHighlightGroupIdx_;
     state.dropHighlightGrid = dropHighlightGrid_;
-    state.draggingTileIdx = (dragActive_ && dragCandidate_ == DragKind::Tile) ? dragStartIndex_ : -1;
-    state.dragTargetTileIdx = (dragActive_ && dragCandidate_ == DragKind::Tile) ? dragTargetTileIdx_ : -1;
+    state.draggingTileIdx = tileDragActive ? dragStartIndex_ : -1;
+    state.dragTargetTileIdx =
+        (activeIsManual && tileDragActive && !dragTileIntoFolder_) ? dragTargetTileIdx_ : -1;
+    state.dropHighlightTileIdx =
+        (tileDragActive && dragTileIntoFolder_ && dragTargetTileIdx_ >= 0) ? dragTargetTileIdx_
+                                                                            : dropHighlightTileIdx_;
+    state.dragTileCursorXDip = tileDragActive ? dragTileCursorXDip_ : -1.0f;
+    state.dragTileCursorYDip = tileDragActive ? dragTileCursorYDip_ : -1.0f;
+    state.dragTileGrabOffsetXDip = tileDragActive ? dragTileGrabOffsetXDip_ : 0.0f;
+    state.dragTileGrabOffsetYDip = tileDragActive ? dragTileGrabOffsetYDip_ : 0.0f;
     state.draggingGroupIdx = (dragActive_ && dragCandidate_ == DragKind::Group) ? dragStartIndex_ : -1;
     state.dragTargetGroupIdx = dragActive_ ? dragTargetGroupIdx_ : -1;
     state.dragGroupCursorYDip = (dragActive_ && dragCandidate_ == DragKind::Group) ? dragGroupCursorYDip_ : -1.0f;
@@ -949,6 +985,7 @@ bool MainWindow::PresentLayeredFrame() {
     state.windowScreenRect = winRc;
     state.monitorScreenRect = monitorRc;
 
+    lastRenderTickMs_ = GetTickCount64();
     const bool ok =
         renderer_.RenderToLayeredWindow(hwnd_, widthPx, heightPx, dpi_, state, layout_);
     scrollOffsetDip_ = layout_.clampedScrollDip;
@@ -1038,27 +1075,95 @@ void MainWindow::OnMouseMove(int xPx, int yPx) {
                 RequestRender();
                 return;
             } else if (dragCandidate_ == DragKind::Tile) {
-                if (hitGrp >= 0 && static_cast<std::size_t>(hitGrp) != activeGroupIndex_ &&
-                    static_cast<std::size_t>(hitGrp) < catalog_.groups.size() &&
-                    catalog_.groups[static_cast<std::size_t>(hitGrp)].kind ==
-                        core::GroupKind::Manual &&
-                    activeGroupIndex_ < catalog_.groups.size() &&
-                    catalog_.groups[activeGroupIndex_].kind == core::GroupKind::Manual &&
-                    searchQueryWide_.empty()) {
-                    nextTargetGrp = hitGrp;
-                } else if (hitTile >= 0 && searchQueryWide_.empty() &&
-                           activeGroupIndex_ < catalog_.groups.size() &&
-                           catalog_.groups[activeGroupIndex_].kind == core::GroupKind::Manual) {
-                    nextTargetTile = hitTile;
-                }
-            }
+                dragTileCursorXDip_ = xDip;
+                dragTileCursorYDip_ = yDip;
+                bool nextIntoFolder = false;
+                if (searchQueryWide_.empty() && activeGroupIndex_ < catalog_.groups.size() &&
+                    dragStartIndex_ >= 0 &&
+                    static_cast<std::size_t>(dragStartIndex_) < displayedItems_.size() &&
+                    displayedItems_[static_cast<std::size_t>(dragStartIndex_)].item != nullptr) {
+                    const auto& activeGrp = catalog_.groups[activeGroupIndex_];
+                    const auto* srcItem =
+                        displayedItems_[static_cast<std::size_t>(dragStartIndex_)].item;
+                    const auto srcPhys = core::ResolvePhysicalDiskEntry(*srcItem);
+                    std::error_code ec;
 
-            if (nextTargetGrp != dragTargetGroupIdx_ || nextTargetTile != dragTargetTileIdx_) {
+                    if (activeGrp.kind == core::GroupKind::Manual) {
+                        if (hitGrp >= 0 && static_cast<std::size_t>(hitGrp) != activeGroupIndex_ &&
+                            static_cast<std::size_t>(hitGrp) < catalog_.groups.size()) {
+                            const auto& dstGrp = catalog_.groups[static_cast<std::size_t>(hitGrp)];
+                            if (dstGrp.kind == core::GroupKind::Manual) {
+                                nextTargetGrp = hitGrp;
+                            } else if (dstGrp.kind == core::GroupKind::LinkedFolder &&
+                                       srcPhys.has_value() && dstGrp.linkedFolderPath.has_value() &&
+                                       !dstGrp.linkedFolderPath->empty()) {
+                                const std::filesystem::path dstDir =
+                                    core::utf8::PathFromUtf8(*dstGrp.linkedFolderPath);
+                                if (std::filesystem::is_directory(dstDir, ec) &&
+                                    core::CanMoveIntoFolder(srcPhys->path, dstDir)) {
+                                    nextTargetGrp = hitGrp;
+                                }
+                            }
+                        } else if (hitTile >= 0) {
+                            nextTargetTile = hitTile;
+                            if (hitTile != dragStartIndex_ && srcPhys.has_value() &&
+                                static_cast<std::size_t>(hitTile) < displayedItems_.size() &&
+                                static_cast<std::size_t>(hitTile) < layout_.tileRects.size()) {
+                                const auto* dstItem =
+                                    displayedItems_[static_cast<std::size_t>(hitTile)].item;
+                                if (dstItem != nullptr &&
+                                    dstItem->kind == core::ItemKind::Folder) {
+                                    const std::filesystem::path dstDir =
+                                        core::utf8::PathFromUtf8(dstItem->targetPath);
+                                    const auto& dstRc =
+                                        layout_.tileRects[static_cast<std::size_t>(hitTile)];
+                                    if (std::filesystem::is_directory(dstDir, ec) &&
+                                        core::CanMoveIntoFolder(srcPhys->path, dstDir) &&
+                                        core::ClassifyFolderTileDropZone(xDip, dstRc.left,
+                                                                         dstRc.right) ==
+                                            core::TileDropZone::MoveIntoFolder) {
+                                        nextIntoFolder = true;
+                                    }
+                                }
+                            }
+                        }
+                    } else if (activeGrp.kind == core::GroupKind::LinkedFolder &&
+                               srcPhys.has_value()) {
+                        if (hitGrp >= 0 && static_cast<std::size_t>(hitGrp) != activeGroupIndex_ &&
+                            static_cast<std::size_t>(hitGrp) < catalog_.groups.size()) {
+                            const auto& dstGrp = catalog_.groups[static_cast<std::size_t>(hitGrp)];
+                            if (dstGrp.kind == core::GroupKind::LinkedFolder &&
+                                dstGrp.linkedFolderPath.has_value() &&
+                                !dstGrp.linkedFolderPath->empty()) {
+                                const std::filesystem::path dstDir =
+                                    core::utf8::PathFromUtf8(*dstGrp.linkedFolderPath);
+                                if (std::filesystem::is_directory(dstDir, ec) &&
+                                    core::CanMoveIntoFolder(srcPhys->path, dstDir)) {
+                                    nextTargetGrp = hitGrp;
+                                }
+                            }
+                        } else if (hitTile >= 0 && hitTile != dragStartIndex_ &&
+                                   static_cast<std::size_t>(hitTile) < displayedItems_.size()) {
+                            const auto* dstItem =
+                                displayedItems_[static_cast<std::size_t>(hitTile)].item;
+                            if (dstItem != nullptr && dstItem->kind == core::ItemKind::Folder) {
+                                const std::filesystem::path dstDir =
+                                    core::utf8::PathFromUtf8(dstItem->targetPath);
+                                if (std::filesystem::is_directory(dstDir, ec) &&
+                                    core::CanMoveIntoFolder(srcPhys->path, dstDir)) {
+                                    nextTargetTile = hitTile;
+                                    nextIntoFolder = true;
+                                }
+                            }
+                        }
+                    }
+                }
                 dragTargetGroupIdx_ = nextTargetGrp;
                 dragTargetTileIdx_ = nextTargetTile;
+                dragTileIntoFolder_ = nextIntoFolder;
                 RequestRender();
+                return;
             }
-            return;
         }
     }
 
@@ -1181,6 +1286,21 @@ void MainWindow::OnLeftButtonDown(int xPx, int yPx) {
         dragOriginPx_ = {xPx, yPx};
         dragTargetGroupIdx_ = -1;
         dragTargetTileIdx_ = -1;
+        dragTileIntoFolder_ = false;
+        dragTileCursorXDip_ = xDip;
+        dragTileCursorYDip_ = yDip;
+        if (static_cast<std::size_t>(tIdx) < layout_.tileRects.size()) {
+            const RectDip& tr = layout_.tileRects[static_cast<std::size_t>(tIdx)];
+            const float cx = (tr.left + tr.right) * 0.5f;
+            const float cy = (tr.top + tr.bottom) * 0.5f;
+            const float maxOx = std::max(8.0f, tr.Width() * 0.35f);
+            const float maxOy = std::max(8.0f, tr.Height() * 0.35f);
+            dragTileGrabOffsetXDip_ = std::clamp(xDip - cx, -maxOx, maxOx);
+            dragTileGrabOffsetYDip_ = std::clamp(yDip - cy, -maxOy, maxOy);
+        } else {
+            dragTileGrabOffsetXDip_ = 0.0f;
+            dragTileGrabOffsetYDip_ = 0.0f;
+        }
         SetCapture(hwnd_);
         RequestRender();
         return;
@@ -1202,6 +1322,7 @@ void MainWindow::OnLeftButtonUp(int xPx, int yPx) {
     const int startIdx = dragStartIndex_;
     const int targetGrp = dragTargetGroupIdx_;
     const int targetTile = dragTargetTileIdx_;
+    const bool intoFolder = dragTileIntoFolder_;
 
     CancelInternalDrag();
     if (GetCapture() == hwnd_) {
@@ -1221,19 +1342,112 @@ void MainWindow::OnLeftButtonUp(int xPx, int yPx) {
                 statusText_ = "\u5DF2\u8C03\u6574\u5206\u7EC4\u987A\u5E8F";
             }
         } else if (kind == DragKind::Tile && startIdx >= 0 && searchQueryWide_.empty() &&
-                   activeGroupIndex_ < catalog_.groups.size()) {
-            if (targetGrp >= 0) {
-                if (core::MoveItemBetweenManualGroups(
-                        catalog_, activeGroupIndex_, static_cast<std::size_t>(startIdx),
-                        static_cast<std::size_t>(targetGrp))) {
-                    searchEngine_.Rebuild(catalog_);
-                    RebuildDisplayedItems();
-                    ScheduleSaveCatalog();
-                    statusText_ = "\u5DF2\u79FB\u52A8\u6761\u76EE\u81F3 \"" +
-                                  catalog_.groups[static_cast<std::size_t>(targetGrp)].name + "\"";
+                   activeGroupIndex_ < catalog_.groups.size() &&
+                   static_cast<std::size_t>(startIdx) < displayedItems_.size() &&
+                   displayedItems_[static_cast<std::size_t>(startIdx)].item != nullptr) {
+            const auto& activeGrp = catalog_.groups[activeGroupIndex_];
+            const core::LaunchItem* srcItemPtr =
+                displayedItems_[static_cast<std::size_t>(startIdx)].item;
+            const auto srcPhys = core::ResolvePhysicalDiskEntry(*srcItemPtr);
+
+            if (intoFolder && targetTile >= 0 && targetTile != startIdx &&
+                static_cast<std::size_t>(targetTile) < displayedItems_.size() &&
+                displayedItems_[static_cast<std::size_t>(targetTile)].item != nullptr &&
+                displayedItems_[static_cast<std::size_t>(targetTile)].item->kind ==
+                    core::ItemKind::Folder &&
+                srcPhys.has_value()) {
+                const std::filesystem::path dstDir = core::utf8::PathFromUtf8(
+                    displayedItems_[static_cast<std::size_t>(targetTile)].item->targetPath);
+                std::size_t srcGroupIdx = activeGroupIndex_;
+                std::size_t srcItemIdx = static_cast<std::size_t>(startIdx);
+                const bool foundSrc = FindCatalogIndices(srcItemPtr, srcGroupIdx, srcItemIdx);
+                if (core::CanMoveIntoFolder(srcPhys->path, dstDir)) {
+                    ModalGuard guard(modalDepth_);
+                    const platform::ShellMoveBatchResult moveRes =
+                        platform::MovePathsWithShellOperation(hwnd_, {srcPhys->path}, dstDir);
+                    if (moveRes.movedCount > 0) {
+                        const bool en = core::IsEnglishUi(settings_.appearance.language);
+                        if (activeGrp.kind == core::GroupKind::Manual && foundSrc) {
+                            (void)core::RemoveItemFromManualGroup(catalog_.groups[srcGroupIdx],
+                                                                  srcItemIdx);
+                        } else if (activeGrp.kind == core::GroupKind::LinkedFolder) {
+                            (void)core::SyncLinkedFolderGroup(catalog_.groups[activeGroupIndex_]);
+                            core::SortItems(catalog_.groups[activeGroupIndex_].items,
+                                            settings_.behavior.itemSort);
+                        }
+                        SyncLinkedGroupsMatchingDirectory(srcPhys->path.parent_path());
+                        SyncLinkedGroupsMatchingDirectory(dstDir);
+                        selectedTileIdx_ = -1;
+                        searchEngine_.Rebuild(catalog_);
+                        RebuildDisplayedItems();
+                        ScheduleSaveCatalog();
+                        const std::string folderName = core::utf8::PathToUtf8(dstDir.filename());
+                        statusText_ = en ? ("Moved into \"" + folderName + "\"")
+                                         : ("\u5DF2\u79FB\u52A8\u5230\u6587\u4EF6\u5939 \"" +
+                                            folderName + "\"");
+                        if (logger_ != nullptr) {
+                            logger_->Info("MoveTileIntoFolder src='" +
+                                          core::utf8::PathToUtf8(srcPhys->path) + "' dst='" +
+                                          core::utf8::PathToUtf8(dstDir) + "'");
+                        }
+                    }
                 }
-            } else if (targetTile >= 0 && targetTile != startIdx &&
-                       catalog_.groups[activeGroupIndex_].kind == core::GroupKind::Manual) {
+            } else if (targetGrp >= 0 && static_cast<std::size_t>(targetGrp) != activeGroupIndex_ &&
+                       static_cast<std::size_t>(targetGrp) < catalog_.groups.size()) {
+                const auto& dstGrp = catalog_.groups[static_cast<std::size_t>(targetGrp)];
+                if (activeGrp.kind == core::GroupKind::Manual &&
+                    dstGrp.kind == core::GroupKind::Manual) {
+                    if (core::MoveItemBetweenManualGroups(
+                            catalog_, activeGroupIndex_, static_cast<std::size_t>(startIdx),
+                            static_cast<std::size_t>(targetGrp))) {
+                        searchEngine_.Rebuild(catalog_);
+                        RebuildDisplayedItems();
+                        ScheduleSaveCatalog();
+                        statusText_ = "\u5DF2\u79FB\u52A8\u6761\u76EE\u81F3 \"" + dstGrp.name + "\"";
+                    }
+                } else if (activeGrp.kind == core::GroupKind::Manual &&
+                           dstGrp.kind == core::GroupKind::LinkedFolder &&
+                           dstGrp.linkedFolderPath.has_value() && srcPhys.has_value()) {
+                    const std::filesystem::path dstDir =
+                        core::utf8::PathFromUtf8(*dstGrp.linkedFolderPath);
+                    std::size_t srcGroupIdx = activeGroupIndex_;
+                    std::size_t srcItemIdx = static_cast<std::size_t>(startIdx);
+                    const bool foundSrc = FindCatalogIndices(srcItemPtr, srcGroupIdx, srcItemIdx);
+                    if (core::CanMoveIntoFolder(srcPhys->path, dstDir)) {
+                        ModalGuard guard(modalDepth_);
+                        const platform::ShellMoveBatchResult moveRes =
+                            platform::MovePathsWithShellOperation(hwnd_, {srcPhys->path}, dstDir);
+                        if (moveRes.movedCount > 0) {
+                            const bool en = core::IsEnglishUi(settings_.appearance.language);
+                            if (foundSrc) {
+                                (void)core::RemoveItemFromManualGroup(catalog_.groups[srcGroupIdx],
+                                                                      srcItemIdx);
+                            }
+                            (void)core::SyncLinkedFolderGroup(
+                                catalog_.groups[static_cast<std::size_t>(targetGrp)]);
+                            core::SortItems(
+                                catalog_.groups[static_cast<std::size_t>(targetGrp)].items,
+                                settings_.behavior.itemSort);
+                            SyncLinkedGroupsMatchingDirectory(srcPhys->path.parent_path());
+                            selectedTileIdx_ = -1;
+                            searchEngine_.Rebuild(catalog_);
+                            RebuildDisplayedItems();
+                            ScheduleSaveCatalog();
+                            statusText_ = en ? ("Moved into \"" + dstGrp.name + "\"")
+                                             : ("\u5DF2\u79FB\u52A8\u5230 \"" + dstGrp.name + "\"");
+                        }
+                    }
+                } else if (activeGrp.kind == core::GroupKind::LinkedFolder &&
+                           dstGrp.kind == core::GroupKind::LinkedFolder &&
+                           dstGrp.linkedFolderPath.has_value() && srcPhys.has_value()) {
+                    const std::filesystem::path dstFolder =
+                        core::utf8::PathFromUtf8(*dstGrp.linkedFolderPath);
+                    MoveLinkedEntriesIntoFolder(activeGroupIndex_,
+                                                static_cast<std::size_t>(targetGrp),
+                                                {srcPhys->path}, dstFolder, false);
+                }
+            } else if (activeGrp.kind == core::GroupKind::Manual && !intoFolder &&
+                       targetTile >= 0 && targetTile != startIdx) {
                 if (core::ReorderItem(catalog_.groups[activeGroupIndex_].items,
                                       static_cast<std::size_t>(startIdx),
                                       static_cast<std::size_t>(targetTile))) {
@@ -1425,9 +1639,22 @@ void MainWindow::OnRightButtonUp(int xPx, int yPx) {
 
         ModalGuard guard(modalDepth_);
         const bool en = core::IsEnglishUi(settings_.appearance.language);
+        const bool allowNewDiskFolder = searchQueryWide_.empty();
+        const auto phys =
+            foundIndices
+                ? core::ResolvePhysicalDiskEntry(catalog_.groups[targetGroupIdx].items[targetItemIdx])
+                : std::nullopt;
+        const bool canDeleteDiskFile = phys.has_value();
+        const bool targetIsFolder =
+            phys.has_value()
+                ? phys->isDirectory
+                : (foundIndices &&
+                   catalog_.groups[targetGroupIdx].items[targetItemIdx].kind ==
+                       core::ItemKind::Folder);
         const auto action = ShowItemContextMenu(
             hwnd_, screenPt, palette_.isDark, clickedItem && foundIndices, isManual, curAdmin,
-            settings_.behavior.itemSort, en, canRestoreToDesktop);
+            settings_.behavior.itemSort, en, canRestoreToDesktop, allowNewDiskFolder,
+            canDeleteDiskFile, targetIsFolder);
         if (!action.has_value()) {
             return;
         }
@@ -1572,6 +1799,21 @@ void MainWindow::OnRightButtonUp(int xPx, int yPx) {
                     ScheduleSaveCatalog();
                     RequestRender();
                 }
+            }
+            break;
+        case ItemMenuAction::RenameDiskItem:
+            if (foundIndices) {
+                RenameLinkedFolderEntryInteractive(targetGroupIdx, targetItemIdx);
+            }
+            break;
+        case ItemMenuAction::DeleteDiskItem:
+            if (foundIndices) {
+                DeleteLinkedFolderEntryInteractive(targetGroupIdx, targetItemIdx);
+            }
+            break;
+        case ItemMenuAction::NewDiskFolder:
+            if (searchQueryWide_.empty()) {
+                CreateLinkedFolderSubfolderInteractive(activeGroupIndex_);
             }
             break;
         case ItemMenuAction::AddFile:
@@ -1768,6 +2010,28 @@ void MainWindow::OnKeyDown(WPARAM vk) {
             RequestRender();
         }
         return;
+    }
+
+    if (!searchFocused_ && (vk == VK_F2 || vk == VK_DELETE) && selectedTileIdx_ >= 0 &&
+        static_cast<std::size_t>(selectedTileIdx_) < displayedItems_.size() &&
+        displayedItems_[static_cast<std::size_t>(selectedTileIdx_)].item != nullptr) {
+        std::size_t targetGroupIdx = activeGroupIndex_;
+        std::size_t targetItemIdx = 0;
+        if (FindCatalogIndices(displayedItems_[static_cast<std::size_t>(selectedTileIdx_)].item,
+                               targetGroupIdx, targetItemIdx) &&
+            targetGroupIdx < catalog_.groups.size()) {
+            ModalGuard guard(modalDepth_);
+            if (vk == VK_F2) {
+                RenameLinkedFolderEntryInteractive(targetGroupIdx, targetItemIdx);
+                return;
+            }
+            if (core::ResolvePhysicalDiskEntry(
+                    catalog_.groups[targetGroupIdx].items[targetItemIdx])
+                    .has_value()) {
+                DeleteLinkedFolderEntryInteractive(targetGroupIdx, targetItemIdx);
+                return;
+            }
+        }
     }
 
     if (vk == VK_HOME && searchFocused_) {
@@ -1998,7 +2262,7 @@ void MainWindow::UpdateHeaderTooltip(HeaderButton btn, SidebarButton sbtn) {
     SendMessageW(headerTooltip_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&ti));
 }
 
-void MainWindow::RebuildDisplayedItems() {
+void MainWindow::RebuildDisplayedItems(bool resetStatus) {
     displayedItems_.clear();
     if (!searchQueryWide_.empty()) {
         const std::string queryUtf8 = core::utf8::WideToUtf8(searchQueryWide_);
@@ -2033,7 +2297,9 @@ void MainWindow::RebuildDisplayedItems() {
         selectedTileIdx_ = 0;
     }
 
-    ResetDefaultStatus();
+    if (resetStatus) {
+        ResetDefaultStatus();
+    }
 }
 
 void MainWindow::SelectGroup(std::size_t index, bool persistSelection) {
@@ -2563,6 +2829,7 @@ void MainWindow::OnFolderChangedNotifications() {
         return;
     }
 
+    bool syncedAny = false;
     std::size_t addedTotal = 0;
     std::size_t removedTotal = 0;
     for (const auto& gid : groupIds) {
@@ -2572,6 +2839,7 @@ void MainWindow::OnFolderChangedNotifications() {
                 addedTotal += res.added;
                 removedTotal += res.removed;
                 core::SortItems(grp.items, settings_.behavior.itemSort);
+                syncedAny = true;
                 break;
             }
         }
@@ -2579,10 +2847,15 @@ void MainWindow::OnFolderChangedNotifications() {
 
     if (addedTotal > 0 || removedTotal > 0) {
         searchEngine_.Rebuild(catalog_);
-        RebuildDisplayedItems();
+        RebuildDisplayedItems(false);
         ScheduleSaveCatalog();
         statusText_ = "\u76EE\u5F55\u5DF2\u81EA\u52A8\u540C\u6B65 (+" + std::to_string(addedTotal) +
                       " / -" + std::to_string(removedTotal) + ")";
+        if (hwnd_ != nullptr && IsWindowVisible(hwnd_)) {
+            RequestRender();
+        }
+    } else if (syncedAny) {
+        RebuildDisplayedItems(false);
         if (hwnd_ != nullptr && IsWindowVisible(hwnd_)) {
             RequestRender();
         }
@@ -2746,32 +3019,82 @@ void MainWindow::ApplyBackupRestored(const core::AppSettings& nextSettings,
     }
 }
 
-void MainWindow::HandleExternalDropHover(POINT screenPt, bool& outAccepted) {
+void MainWindow::HandleExternalDropHover(POINT screenPt,
+                                         DWORD,
+                                         DWORD& outEffect,
+                                         bool& outAccepted) {
     outAccepted = false;
+    outEffect = DROPEFFECT_LINK;
     int nextDropGrp = -1;
     bool nextDropGrid = false;
+    int nextDropTile = -1;
 
     POINT clientPt = screenPt;
     ScreenToClient(hwnd_, &clientPt);
     const float xDip = PxToDip(clientPt.x);
     const float yDip = PxToDip(clientPt.y);
 
+    std::error_code ec;
     if (const int gIdx = HitTestGroup(xDip, yDip);
         gIdx >= 0 && static_cast<std::size_t>(gIdx) < catalog_.groups.size()) {
-        if (catalog_.groups[static_cast<std::size_t>(gIdx)].kind == core::GroupKind::Manual) {
+        const auto& grp = catalog_.groups[static_cast<std::size_t>(gIdx)];
+        if (grp.kind == core::GroupKind::Manual) {
             nextDropGrp = gIdx;
             outAccepted = true;
+            outEffect = DROPEFFECT_LINK;
+        } else if (grp.kind == core::GroupKind::LinkedFolder && grp.linkedFolderPath.has_value() &&
+                   !grp.linkedFolderPath->empty() &&
+                   std::filesystem::is_directory(core::utf8::PathFromUtf8(*grp.linkedFolderPath),
+                                                 ec)) {
+            nextDropGrp = gIdx;
+            outAccepted = true;
+            outEffect = DROPEFFECT_MOVE;
         }
     } else if (layout_.contentCardRect.Contains(xDip, yDip) &&
-               activeGroupIndex_ < catalog_.groups.size() &&
-               catalog_.groups[activeGroupIndex_].kind == core::GroupKind::Manual) {
-        nextDropGrid = true;
-        outAccepted = true;
+               activeGroupIndex_ < catalog_.groups.size()) {
+        const auto& grp = catalog_.groups[activeGroupIndex_];
+        auto tryHitFolderTile = [&]() -> int {
+            if (!searchQueryWide_.empty()) {
+                return -1;
+            }
+            const int tIdx = HitTestTile(xDip, yDip);
+            if (tIdx >= 0 && static_cast<std::size_t>(tIdx) < displayedItems_.size()) {
+                const auto* tileItem = displayedItems_[static_cast<std::size_t>(tIdx)].item;
+                if (tileItem != nullptr && tileItem->kind == core::ItemKind::Folder &&
+                    std::filesystem::is_directory(core::utf8::PathFromUtf8(tileItem->targetPath),
+                                                  ec)) {
+                    return tIdx;
+                }
+            }
+            return -1;
+        };
+
+        if (grp.kind == core::GroupKind::Manual) {
+            nextDropTile = tryHitFolderTile();
+            if (nextDropTile >= 0) {
+                nextDropGrid = false;
+                outEffect = DROPEFFECT_MOVE;
+            } else {
+                nextDropGrid = true;
+                outEffect = DROPEFFECT_LINK;
+            }
+            outAccepted = true;
+        } else if (grp.kind == core::GroupKind::LinkedFolder && grp.linkedFolderPath.has_value() &&
+                   !grp.linkedFolderPath->empty() &&
+                   std::filesystem::is_directory(core::utf8::PathFromUtf8(*grp.linkedFolderPath),
+                                                 ec)) {
+            nextDropTile = tryHitFolderTile();
+            nextDropGrid = (nextDropTile < 0);
+            outAccepted = true;
+            outEffect = DROPEFFECT_MOVE;
+        }
     }
 
-    if (nextDropGrp != dropHighlightGroupIdx_ || nextDropGrid != dropHighlightGrid_) {
+    if (nextDropGrp != dropHighlightGroupIdx_ || nextDropGrid != dropHighlightGrid_ ||
+        nextDropTile != dropHighlightTileIdx_) {
         dropHighlightGroupIdx_ = nextDropGrp;
         dropHighlightGrid_ = nextDropGrid;
+        dropHighlightTileIdx_ = nextDropTile;
         RequestRender();
     }
 }
@@ -2784,25 +3107,41 @@ void MainWindow::HandleExternalDropFiles(POINT screenPt,
     const float yDip = PxToDip(clientPt.y);
 
     std::size_t targetGroupIdx = activeGroupIndex_;
+    bool hitSidebar = false;
     if (const int gIdx = HitTestGroup(xDip, yDip);
         gIdx >= 0 && static_cast<std::size_t>(gIdx) < catalog_.groups.size()) {
         targetGroupIdx = static_cast<std::size_t>(gIdx);
+        hitSidebar = true;
     } else if (!layout_.contentCardRect.Contains(xDip, yDip)) {
         return;
     }
 
-    if (targetGroupIdx >= catalog_.groups.size() ||
-        catalog_.groups[targetGroupIdx].kind != core::GroupKind::Manual) {
-        statusText_ = "\u5173\u8054\u6587\u4EF6\u5939\u5206\u7EC4\u4E0D\u652F\u6301\u62D6\u5165\u6DFB\u52A0";
-        RequestRender();
+    if (targetGroupIdx >= catalog_.groups.size() || paths.empty()) {
         return;
     }
 
-    if (paths.empty()) {
-        return;
+    std::optional<std::filesystem::path> targetFolderPath;
+    const auto& targetGrp = catalog_.groups[targetGroupIdx];
+    std::error_code ec;
+    if (!hitSidebar && searchQueryWide_.empty()) {
+        if (const int tIdx = HitTestTile(xDip, yDip);
+            tIdx >= 0 && static_cast<std::size_t>(tIdx) < displayedItems_.size()) {
+            const auto* tileItem = displayedItems_[static_cast<std::size_t>(tIdx)].item;
+            if (tileItem != nullptr && tileItem->kind == core::ItemKind::Folder) {
+                const std::filesystem::path subDir = core::utf8::PathFromUtf8(tileItem->targetPath);
+                if (std::filesystem::is_directory(subDir, ec)) {
+                    targetFolderPath = subDir;
+                }
+            }
+        }
+    }
+    if (!targetFolderPath.has_value() && targetGrp.kind == core::GroupKind::LinkedFolder &&
+        targetGrp.linkedFolderPath.has_value() && !targetGrp.linkedFolderPath->empty()) {
+        targetFolderPath = core::utf8::PathFromUtf8(*targetGrp.linkedFolderPath);
     }
 
-    pendingExternalDrops_.push_back(PendingExternalDrop{screenPt, targetGroupIdx, paths});
+    pendingExternalDrops_.push_back(
+        PendingExternalDrop{screenPt, targetGroupIdx, paths, std::move(targetFolderPath)});
     PostMessageW(hwnd_, kMsgDeferredExternalDrop, 0, 0);
 }
 
@@ -2811,12 +3150,48 @@ void MainWindow::ProcessDeferredExternalDrops() {
         PendingExternalDrop drop = std::move(pendingExternalDrops_.front());
         pendingExternalDrops_.pop_front();
 
-        if (drop.targetGroupIdx >= catalog_.groups.size() ||
-            catalog_.groups[drop.targetGroupIdx].kind != core::GroupKind::Manual) {
+        if (drop.targetGroupIdx >= catalog_.groups.size()) {
             continue;
         }
 
         const bool en = core::IsEnglishUi(settings_.appearance.language);
+        if (catalog_.groups[drop.targetGroupIdx].kind == core::GroupKind::LinkedFolder) {
+            std::filesystem::path dstFolder;
+            if (drop.targetFolderPath.has_value() && !drop.targetFolderPath->empty()) {
+                dstFolder = *drop.targetFolderPath;
+            } else if (catalog_.groups[drop.targetGroupIdx].linkedFolderPath.has_value()) {
+                dstFolder = core::utf8::PathFromUtf8(
+                    *catalog_.groups[drop.targetGroupIdx].linkedFolderPath);
+            }
+
+            std::error_code ec;
+            if (dstFolder.empty() || !std::filesystem::is_directory(dstFolder, ec)) {
+                statusText_ = en ? "Linked folder does not exist on disk"
+                                 : "\u5173\u8054\u6587\u4EF6\u5939\u5728\u78C1\u76D8\u4E0A\u4E0D\u5B58\u5728";
+                RequestRender();
+                continue;
+            }
+
+            if (drop.targetGroupIdx != activeGroupIndex_) {
+                activeGroupIndex_ = drop.targetGroupIdx;
+                settings_.state.lastSelectedGroupId = catalog_.groups[drop.targetGroupIdx].id;
+                ScheduleSaveSettings();
+            }
+            MoveLinkedEntriesIntoFolder(drop.targetGroupIdx, drop.targetGroupIdx, drop.paths,
+                                        dstFolder, true);
+            continue;
+        }
+
+        if (catalog_.groups[drop.targetGroupIdx].kind != core::GroupKind::Manual) {
+            continue;
+        }
+
+        if (drop.targetFolderPath.has_value() && !drop.targetFolderPath->empty()) {
+            MoveLinkedEntriesIntoFolder(drop.targetGroupIdx, drop.targetGroupIdx, drop.paths,
+                                        *drop.targetFolderPath, true);
+            continue;
+        }
+
         const core::DesktopKnownFolders desktops = platform::GetSystemDesktopFolders();
         std::vector<std::size_t> desktopIndices;
         for (std::size_t i = 0; i < drop.paths.size(); ++i) {
@@ -2942,6 +3317,467 @@ void MainWindow::ProcessDeferredExternalDrops() {
     }
 }
 
+void MainWindow::SyncLinkedGroupsMatchingDirectory(const std::filesystem::path& dir) {
+    const std::filesystem::path normDir = core::utf8::NormalizeWindowsPathInput(dir.wstring());
+    if (normDir.empty()) {
+        return;
+    }
+    for (auto& grp : catalog_.groups) {
+        if (grp.kind == core::GroupKind::LinkedFolder && grp.linkedFolderPath.has_value() &&
+            !grp.linkedFolderPath->empty()) {
+            const std::filesystem::path linkedRoot =
+                core::utf8::NormalizeWindowsPathInput(core::utf8::Utf8ToWide(*grp.linkedFolderPath));
+            if (!linkedRoot.empty() && core::IsPathEqualOrUnder(normDir, linkedRoot) &&
+                core::IsPathEqualOrUnder(linkedRoot, normDir)) {
+                (void)core::SyncLinkedFolderGroup(grp);
+                core::SortItems(grp.items, settings_.behavior.itemSort);
+            }
+        }
+    }
+}
+
+void MainWindow::ResyncLinkedGroupAndRefresh(std::size_t groupIdx, bool clearSelection) {
+    if (groupIdx < catalog_.groups.size() &&
+        catalog_.groups[groupIdx].kind == core::GroupKind::LinkedFolder) {
+        (void)core::SyncLinkedFolderGroup(catalog_.groups[groupIdx]);
+        core::SortItems(catalog_.groups[groupIdx].items, settings_.behavior.itemSort);
+    }
+    if (clearSelection) {
+        selectedTileIdx_ = -1;
+    }
+    searchEngine_.Rebuild(catalog_);
+    RebuildDisplayedItems();
+    ScheduleSaveCatalog();
+    RequestRender();
+}
+
+void MainWindow::SelectItemById(const std::string& itemId) {
+    if (itemId.empty()) {
+        return;
+    }
+    for (std::size_t i = 0; i < displayedItems_.size(); ++i) {
+        if (displayedItems_[i].item != nullptr && displayedItems_[i].item->id == itemId) {
+            selectedTileIdx_ = static_cast<int>(i);
+            EnsureTileVisible(i);
+            break;
+        }
+    }
+}
+
+void MainWindow::CreateLinkedFolderSubfolderInteractive(std::size_t groupIdx) {
+    if (groupIdx >= catalog_.groups.size()) {
+        return;
+    }
+
+    const bool en = core::IsEnglishUi(settings_.appearance.language);
+    const auto& grp = catalog_.groups[groupIdx];
+    std::filesystem::path root;
+    std::error_code ec;
+
+    if (grp.kind == core::GroupKind::LinkedFolder) {
+        root = grp.linkedFolderPath.has_value()
+                   ? core::utf8::NormalizeWindowsPathInput(
+                         core::utf8::Utf8ToWide(*grp.linkedFolderPath))
+                   : std::filesystem::path{};
+        if (root.empty() || !std::filesystem::is_directory(root, ec)) {
+            statusText_ = en ? "Linked folder does not exist on disk"
+                             : "\u5173\u8054\u6587\u4EF6\u5939\u5728\u78C1\u76D8\u4E0A\u4E0D\u5B58\u5728";
+            RequestRender();
+            return;
+        }
+    } else {
+        const core::DesktopKnownFolders desktops = platform::GetSystemDesktopFolders();
+        std::filesystem::path archiveRoot;
+        if (settings_.behavior.desktopArchiveDir.has_value() &&
+            !settings_.behavior.desktopArchiveDir->empty()) {
+            archiveRoot = core::utf8::NormalizeWindowsPathInput(
+                core::utf8::Utf8ToWide(*settings_.behavior.desktopArchiveDir));
+        }
+        if (core::ValidateArchiveDirectory(archiveRoot, desktops, dataRoot_) !=
+            core::ArchiveDirValidation::Ok) {
+            const auto picked = platform::PickAndValidateDesktopArchiveDir(hwnd_, dataRoot_, en);
+            if (!picked.has_value()) {
+                statusText_ = en ? "Create folder canceled" : "\u5DF2\u53D6\u6D88\u65B0\u5EFA\u6587\u4EF6\u5939";
+                RequestRender();
+                return;
+            }
+            archiveRoot = *picked;
+            settings_.behavior.desktopArchiveDir = core::utf8::PathToUtf8(archiveRoot);
+            ScheduleSaveSettings();
+            if (settingsWindow_.IsOpen()) {
+                settingsWindow_.SyncFromExternalSettings(settings_);
+            }
+        }
+        root = archiveRoot / core::SanitizeGroupFolderName(grp.name);
+        std::filesystem::create_directories(root, ec);
+        if (!std::filesystem::is_directory(root, ec)) {
+            statusText_ = en ? "Failed to prepare group folder" : "\u65E0\u6CD5\u521B\u5EFA\u5206\u7EC4\u5B58\u653E\u76EE\u5F55";
+            RequestRender();
+            return;
+        }
+    }
+
+    std::string draft = core::SuggestNewFolderName(
+        root, en ? "New Folder" : "\xE6\x96\xB0\xE5\xBB\xBA\xE6\x96\x87\xE4\xBB\xB6\xE5\xA4\xB9");
+
+    while (true) {
+        const auto input = ShowTextInputDialog(
+            hwnd_, palette_.isDark, en ? L"New Folder" : L"\u65B0\u5EFA\u6587\u4EF6\u5939",
+            en ? L"Folder name:" : L"\u6587\u4EF6\u5939\u540D\u79F0:", draft, en, -1);
+        if (!input.has_value()) {
+            return;
+        }
+        draft = std::string(core::utf8::TrimAscii(*input));
+        const auto valid = core::ValidateWindowsEntryName(draft);
+        if (valid != core::EntryNameValidation::Ok) {
+            MessageBoxW(
+                hwnd_,
+                en ? L"Invalid folder name. Avoid \\ / : * ? \" < > |, trailing dots, or Windows reserved names."
+                   : L"\u6587\u4EF6\u5939\u540D\u79F0\u65E0\u6548\uFF0C\u8BF7\u52FF\u5305\u542B \\ / : * ? \" < > |\u3001\u672B\u5C3E\u53E5\u53F7\u6216\u7CFB\u7EDF\u4FDD\u7559\u540D\u79F0\u3002",
+                en ? L"Invalid Name" : L"\u540D\u79F0\u65E0\u6548", MB_OK | MB_ICONWARNING);
+            continue;
+        }
+
+        const std::filesystem::path candidate = root / core::utf8::PathFromUtf8(draft);
+        if (std::filesystem::exists(candidate, ec)) {
+            MessageBoxW(
+                hwnd_,
+                en ? L"A file or folder with the same name already exists in this folder."
+                   : L"\u5F53\u524D\u76EE\u5F55\u4E2D\u5DF2\u5B58\u5728\u540C\u540D\u6587\u4EF6\u6216\u6587\u4EF6\u5939\u3002",
+                en ? L"Already Exists" : L"\u540D\u79F0\u5DF2\u5B58\u5728", MB_OK | MB_ICONWARNING);
+            continue;
+        }
+
+        const auto op = platform::CreateFolderWithShellOperation(hwnd_, root,
+                                                                core::utf8::Utf8ToWide(draft));
+        if (!op.ok) {
+            if (!op.canceled) {
+                statusText_ = (en ? "Create folder failed: " : "\u65B0\u5EFA\u6587\u4EF6\u5939\u5931\u8D25: ") +
+                              op.error;
+                RequestRender();
+            }
+            return;
+        }
+
+        const std::string createdName = core::utf8::PathToUtf8(op.finalPath.filename());
+        if (catalog_.groups[groupIdx].kind == core::GroupKind::LinkedFolder) {
+            const std::wstring createdPathW = op.finalPath.wstring();
+            ResyncLinkedGroupAndRefresh(groupIdx, false);
+            for (std::size_t i = 0; i < displayedItems_.size(); ++i) {
+                if (displayedItems_[i].item != nullptr) {
+                    const std::wstring itemPathW =
+                        core::utf8::NormalizeWindowsPathInput(
+                            core::utf8::Utf8ToWide(displayedItems_[i].item->targetPath))
+                            .wstring();
+                    if (itemPathW.size() == createdPathW.size() &&
+                        CompareStringOrdinal(
+                            itemPathW.data(), static_cast<int>(itemPathW.size()),
+                            createdPathW.data(), static_cast<int>(createdPathW.size()), TRUE) ==
+                            CSTR_EQUAL) {
+                        selectedTileIdx_ = static_cast<int>(i);
+                        EnsureTileVisible(i);
+                        break;
+                    }
+                }
+            }
+        } else {
+            core::LaunchItem newItem = BuildLaunchItemFromPath(op.finalPath);
+            const std::string createdId = newItem.id;
+            if (core::AddItemToManualGroup(catalog_.groups[groupIdx], std::move(newItem), true)) {
+                core::SortItems(catalog_.groups[groupIdx].items, settings_.behavior.itemSort);
+                SyncLinkedGroupsMatchingDirectory(root);
+                searchEngine_.Rebuild(catalog_);
+                RebuildDisplayedItems();
+                SelectItemById(createdId);
+                ScheduleSaveCatalog();
+            }
+        }
+        statusText_ = en ? ("Created folder: " + createdName)
+                         : ("\u5DF2\u65B0\u5EFA\u6587\u4EF6\u5939: " + createdName);
+        if (logger_ != nullptr) {
+            logger_->Info("CreateSubfolder path='" + core::utf8::PathToUtf8(op.finalPath) + "'");
+        }
+        RequestRender();
+        return;
+    }
+}
+
+void MainWindow::RenameLinkedFolderEntryInteractive(std::size_t groupIdx, std::size_t itemIdx) {
+    if (groupIdx >= catalog_.groups.size() || itemIdx >= catalog_.groups[groupIdx].items.size()) {
+        return;
+    }
+
+    const bool en = core::IsEnglishUi(settings_.appearance.language);
+    auto& grp = catalog_.groups[groupIdx];
+    auto& item = grp.items[itemIdx];
+    const bool isLinkedGroup = (grp.kind == core::GroupKind::LinkedFolder);
+
+    std::optional<std::filesystem::path> archiveRoot;
+    if (settings_.behavior.desktopArchiveDir.has_value() &&
+        !settings_.behavior.desktopArchiveDir->empty()) {
+        archiveRoot = core::utf8::NormalizeWindowsPathInput(
+            core::utf8::Utf8ToWide(*settings_.behavior.desktopArchiveDir));
+    }
+
+    const auto phys = core::ResolvePhysicalDiskEntry(item);
+    if (isLinkedGroup && !phys.has_value()) {
+        ResyncLinkedGroupAndRefresh(groupIdx, true);
+        statusText_ = en ? "Target no longer exists on disk" : "\u76EE\u6807\u5728\u78C1\u76D8\u4E0A\u5DF2\u4E0D\u5B58\u5728";
+        RequestRender();
+        return;
+    }
+
+    const bool renameOnDisk =
+        phys.has_value() &&
+        (isLinkedGroup || core::ShouldRenameOnDiskInManualGroup(*phys, archiveRoot));
+
+    if (!renameOnDisk) {
+        const auto input = ShowTextInputDialog(
+            hwnd_, palette_.isDark, en ? L"Rename" : L"\u91CD\u547D\u540D",
+            en ? L"New display name:" : L"\u65B0\u663E\u793A\u540D\u79F0:", item.name, en, -1);
+        if (!input.has_value()) {
+            return;
+        }
+        const std::string_view trimmed = core::utf8::TrimAscii(*input);
+        if (trimmed.empty() || trimmed == item.name) {
+            return;
+        }
+        const std::string itemId = item.id;
+        item.name.assign(trimmed);
+        const std::string updatedName = item.name;
+        core::SortItems(grp.items, settings_.behavior.itemSort);
+        searchEngine_.Rebuild(catalog_);
+        RebuildDisplayedItems();
+        SelectItemById(itemId);
+        ScheduleSaveCatalog();
+        statusText_ = en ? ("Renamed to: " + updatedName) : ("\u5DF2\u91CD\u547D\u540D\u4E3A: " + updatedName);
+        RequestRender();
+        return;
+    }
+
+    const std::filesystem::path oldPath = phys->path;
+    const bool isDir = phys->isDirectory;
+    std::error_code ec;
+    const core::RenameDialogSeed seed = core::BuildRenameDialogSeed(oldPath, isDir);
+    std::string draft = seed.initialUtf8;
+    int selectEnd = seed.selectEndUtf16;
+
+    while (true) {
+        const auto input = ShowTextInputDialog(
+            hwnd_, palette_.isDark, en ? L"Rename" : L"\u91CD\u547D\u540D",
+            en ? L"New name:" : L"\u65B0\u540D\u79F0:", draft, en, selectEnd);
+        if (!input.has_value()) {
+            return;
+        }
+        draft = std::string(core::utf8::TrimAscii(*input));
+        selectEnd = -1;
+
+        const core::RenameResolution resolved =
+            core::ResolveRenamedEntryFileName(oldPath, isDir, draft);
+        if (resolved.validation != core::EntryNameValidation::Ok) {
+            MessageBoxW(
+                hwnd_,
+                en ? L"Invalid file or folder name. Avoid \\ / : * ? \" < > |, trailing dots, or Windows reserved names."
+                   : L"\u540D\u79F0\u65E0\u6548\uFF0C\u8BF7\u52FF\u5305\u542B \\ / : * ? \" < > |\u3001\u672B\u5C3E\u53E5\u53F7\u6216\u7CFB\u7EDF\u4FDD\u7559\u540D\u79F0\u3002",
+                en ? L"Invalid Name" : L"\u540D\u79F0\u65E0\u6548", MB_OK | MB_ICONWARNING);
+            continue;
+        }
+        if (resolved.sameName) {
+            return;
+        }
+
+        const std::filesystem::path nextPath =
+            oldPath.parent_path() / core::utf8::PathFromUtf8(resolved.finalFileNameUtf8);
+        if (!resolved.caseOnlyChange && std::filesystem::exists(nextPath, ec)) {
+            MessageBoxW(
+                hwnd_,
+                en ? L"A file or folder with the same name already exists in this folder."
+                   : L"\u5F53\u524D\u76EE\u5F55\u4E2D\u5DF2\u5B58\u5728\u540C\u540D\u6587\u4EF6\u6216\u6587\u4EF6\u5939\u3002",
+                en ? L"Already Exists" : L"\u540D\u79F0\u5DF2\u5B58\u5728", MB_OK | MB_ICONWARNING);
+            continue;
+        }
+
+        const auto op = platform::RenameEntryWithShellOperation(
+            hwnd_, oldPath, core::utf8::Utf8ToWide(resolved.finalFileNameUtf8));
+        if (!op.ok) {
+            if (!op.canceled) {
+                statusText_ = (en ? "Rename failed: " : "\u91CD\u547D\u540D\u5931\u8D25: ") + op.error;
+                RequestRender();
+            }
+            return;
+        }
+
+        const std::string itemId = item.id;
+        if (phys->isFromLnkPath) {
+            item.lnkPath = core::utf8::PathToUtf8(op.finalPath);
+        } else {
+            item.targetPath = core::utf8::PathToUtf8(op.finalPath);
+            if (isLinkedGroup) {
+                item.relativePath = core::utf8::PathToUtf8(op.finalPath.filename());
+            }
+            if (item.kind == core::ItemKind::File || item.kind == core::ItemKind::Folder) {
+                item.fileId = core::CaptureFileIdentity(op.finalPath);
+            }
+        }
+        item.name = core::DeriveLinkedEntryDisplayName(op.finalPath, isDir);
+        const std::string updatedName = item.name;
+
+        core::SortItems(grp.items, settings_.behavior.itemSort);
+        SyncLinkedGroupsMatchingDirectory(oldPath.parent_path());
+        searchEngine_.Rebuild(catalog_);
+        iconCache_.ClearMemoryCache();
+        RebuildDisplayedItems();
+        SelectItemById(itemId);
+        ScheduleSaveCatalog();
+        statusText_ = en ? ("Renamed to: " + updatedName) : ("\u5DF2\u91CD\u547D\u540D\u4E3A: " + updatedName);
+        if (logger_ != nullptr) {
+            logger_->Info("RenameEntry '" + core::utf8::PathToUtf8(oldPath) + "' -> '" +
+                          core::utf8::PathToUtf8(op.finalPath) + "'");
+        }
+        RequestRender();
+        return;
+    }
+}
+
+void MainWindow::DeleteLinkedFolderEntryInteractive(std::size_t groupIdx, std::size_t itemIdx) {
+    if (groupIdx >= catalog_.groups.size() || itemIdx >= catalog_.groups[groupIdx].items.size()) {
+        return;
+    }
+
+    const bool en = core::IsEnglishUi(settings_.appearance.language);
+    const auto& grp = catalog_.groups[groupIdx];
+    const auto& item = grp.items[itemIdx];
+    const std::string displayName = item.name;
+    const bool isLinkedGroup = (grp.kind == core::GroupKind::LinkedFolder);
+    const auto phys = core::ResolvePhysicalDiskEntry(item);
+    if (!phys.has_value()) {
+        if (isLinkedGroup) {
+            ResyncLinkedGroupAndRefresh(groupIdx, true);
+        }
+        statusText_ = en ? "Target no longer exists on disk" : "\u76EE\u6807\u5728\u78C1\u76D8\u4E0A\u5DF2\u4E0D\u5B58\u5728";
+        RequestRender();
+        return;
+    }
+
+    const std::filesystem::path targetPath = phys->path;
+    const bool isDir = phys->isDirectory;
+    const std::wstring wName = core::utf8::Utf8ToWide(displayName);
+    const std::wstring wPath = targetPath.wstring();
+    std::wstring confirmText =
+        en ? (std::wstring(L"Move ") + (isDir ? L"folder" : L"file") + L" \"" + wName +
+              L"\" to the Windows Recycle Bin?\n\n")
+           : (std::wstring(L"\u786E\u5B9A\u5C06") +
+              (isDir ? L"\u6587\u4EF6\u5939" : L"\u6587\u4EF6") + L" \"" + wName +
+              L"\" \u79FB\u81F3 Windows \u56DE\u6536\u7AD9\u5417\uFF1F\n\n");
+    if (!isLinkedGroup) {
+        confirmText += en ? (L"Path: " + wPath + L"\n\n") : (L"\u8DEF\u5F84: " + wPath + L"\n\n");
+    }
+    confirmText += en ? L"You can restore it later from the Recycle Bin."
+                      : L"\uFF08\u5220\u9664\u540E\u53EF\u5728\u7CFB\u7EDF\u56DE\u6536\u7AD9\u4E2D\u8FD8\u539F\uFF09";
+    const std::wstring confirmTitle = en ? L"Delete to Recycle Bin" : L"\u5220\u9664\u81F3\u56DE\u6536\u7AD9";
+    if (MessageBoxW(hwnd_, confirmText.c_str(), confirmTitle.c_str(),
+                    MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) {
+        return;
+    }
+
+    const auto op = platform::RecycleEntryWithShellOperation(hwnd_, targetPath);
+    if (!op.ok) {
+        if (!op.canceled) {
+            statusText_ = (en ? "Delete failed: " : "\u5220\u9664\u5931\u8D25: ") + op.error;
+            RequestRender();
+        }
+        return;
+    }
+
+    if (isLinkedGroup) {
+        ResyncLinkedGroupAndRefresh(groupIdx, true);
+    } else {
+        (void)core::RemoveItemFromManualGroup(catalog_.groups[groupIdx], itemIdx);
+        SyncLinkedGroupsMatchingDirectory(targetPath.parent_path());
+        selectedTileIdx_ = -1;
+        searchEngine_.Rebuild(catalog_);
+        RebuildDisplayedItems();
+        ScheduleSaveCatalog();
+    }
+    statusText_ = en ? ("Moved to Recycle Bin: " + displayName)
+                     : ("\u5DF2\u79FB\u81F3\u56DE\u6536\u7AD9: " + displayName);
+    if (logger_ != nullptr) {
+        logger_->Info("RecycleEntry path='" + core::utf8::PathToUtf8(targetPath) + "'");
+    }
+    RequestRender();
+}
+
+void MainWindow::MoveLinkedEntriesIntoFolder(std::size_t srcGroupIdx,
+                                             std::size_t dstGroupIdx,
+                                             const std::vector<std::filesystem::path>& srcPaths,
+                                             const std::filesystem::path& dstFolder,
+                                             bool showNoOpNotice) {
+    const bool en = core::IsEnglishUi(settings_.appearance.language);
+    const std::filesystem::path normDst =
+        core::utf8::NormalizeWindowsPathInput(dstFolder.wstring());
+    std::error_code ec;
+    if (normDst.empty() || !std::filesystem::is_directory(normDst, ec)) {
+        statusText_ = en ? "Destination folder does not exist" : "\u76EE\u6807\u6587\u4EF6\u5939\u4E0D\u5B58\u5728";
+        RequestRender();
+        return;
+    }
+
+    std::vector<std::filesystem::path> filtered;
+    filtered.reserve(srcPaths.size());
+    for (const auto& raw : srcPaths) {
+        const std::filesystem::path normSrc =
+            core::utf8::NormalizeWindowsPathInput(raw.wstring());
+        if (!normSrc.empty() && std::filesystem::exists(normSrc, ec) &&
+            core::CanMoveIntoFolder(normSrc, normDst)) {
+            filtered.push_back(normSrc);
+        }
+    }
+
+    if (filtered.empty()) {
+        if (showNoOpNotice) {
+            statusText_ = en ? "Item(s) are already inside or cannot move into self"
+                             : "\u6587\u4EF6\u5DF2\u5728\u76EE\u6807\u6587\u4EF6\u5939\u4E2D\u6216\u65E0\u6CD5\u79FB\u5165\u81EA\u8EAB";
+            RequestRender();
+        }
+        return;
+    }
+
+    ModalGuard guard(modalDepth_);
+    const platform::ShellMoveBatchResult moveRes =
+        platform::MovePathsWithShellOperation(hwnd_, filtered, normDst);
+
+    if (moveRes.movedCount > 0) {
+        if (srcGroupIdx < catalog_.groups.size() &&
+            catalog_.groups[srcGroupIdx].kind == core::GroupKind::LinkedFolder) {
+            (void)core::SyncLinkedFolderGroup(catalog_.groups[srcGroupIdx]);
+            core::SortItems(catalog_.groups[srcGroupIdx].items, settings_.behavior.itemSort);
+        }
+        if (dstGroupIdx != srcGroupIdx && dstGroupIdx < catalog_.groups.size() &&
+            catalog_.groups[dstGroupIdx].kind == core::GroupKind::LinkedFolder) {
+            (void)core::SyncLinkedFolderGroup(catalog_.groups[dstGroupIdx]);
+            core::SortItems(catalog_.groups[dstGroupIdx].items, settings_.behavior.itemSort);
+        }
+        SyncLinkedGroupsMatchingDirectory(normDst);
+        selectedTileIdx_ = -1;
+        searchEngine_.Rebuild(catalog_);
+        RebuildDisplayedItems();
+        ScheduleSaveCatalog();
+
+        const std::string folderName = core::utf8::PathToUtf8(normDst.filename());
+        statusText_ = en ? ("Moved " + std::to_string(moveRes.movedCount) + " item(s) into \"" +
+                            folderName + "\"")
+                         : ("\u5DF2\u79FB\u52A8 " + std::to_string(moveRes.movedCount) +
+                            " \u9879\u5230 \"" + folderName + "\"");
+        if (logger_ != nullptr) {
+            logger_->Info("MoveLinkedEntries count=" + std::to_string(moveRes.movedCount) +
+                          " dest='" + core::utf8::PathToUtf8(normDst) + "'");
+        }
+    } else if (showNoOpNotice || moveRes.fallbackCount > 0) {
+        statusText_ = en ? "Move canceled or failed" : "\u79FB\u52A8\u5DF2\u53D6\u6D88\u6216\u5931\u8D25";
+    }
+    RequestRender();
+}
+
 void MainWindow::CancelInternalDrag() {
     if (dragCandidate_ != DragKind::None || dragActive_) {
         dragCandidate_ = DragKind::None;
@@ -2949,6 +3785,11 @@ void MainWindow::CancelInternalDrag() {
         dragStartIndex_ = -1;
         dragTargetTileIdx_ = -1;
         dragTargetGroupIdx_ = -1;
+        dragTileIntoFolder_ = false;
+        dragTileCursorXDip_ = -1.0f;
+        dragTileCursorYDip_ = -1.0f;
+        dragTileGrabOffsetXDip_ = 0.0f;
+        dragTileGrabOffsetYDip_ = 0.0f;
         dragGroupCursorYDip_ = -1.0f;
         RequestRender();
     }

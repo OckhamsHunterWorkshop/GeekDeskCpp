@@ -10,13 +10,14 @@
 
 namespace geekdesk::ui {
 
-/// Show a concise modal text input dialog (for creating or renaming a group).
+/// Show a concise modal text input dialog (for creating or renaming a group/file/folder).
 [[nodiscard]] std::optional<std::string> ShowTextInputDialog(HWND owner,
                                                              bool isDark,
                                                              std::wstring_view title,
                                                              std::wstring_view promptLabel,
                                                              std::string_view initialUtf8,
-                                                             bool englishUi = false);
+                                                             bool englishUi = false,
+                                                             int initialSelectEnd = -1);
 
 enum class MissingFileAction {
     Cancel,

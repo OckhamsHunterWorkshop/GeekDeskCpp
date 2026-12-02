@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GeekDeskCpp VERSION 1.0.0 LANGUAGES C CXX)
+project(GeekDeskCpp VERSION 1.1.0 LANGUAGES C CXX)
 
 set(GEEKDESK_VERSION_SUFFIX "")
 set(GEEKDESK_VERSION_STR "${PROJECT_VERSION}${GEEKDESK_VERSION_SUFFIX}")
@@ -65,6 +65,7 @@ add_library(geekdesk_core STATIC
     src/core/placement_math.cpp
     src/core/catalog_sorter.cpp
     src/core/folder_sync.cpp
+    src/core/linked_folder_ops.cpp
     src/core/search_engine.cpp
     src/core/desktop_archive_policy.cpp
     src/core/file_identity.cpp
@@ -135,6 +136,7 @@ add_executable(GeekDeskCpp WIN32
     src/platform/single_instance.cpp
     src/platform/file_dialogs.cpp
     src/platform/desktop_archive.cpp
+    src/platform/shell_file_ops.cpp
     src/ui/icon_cache.cpp
     src/ui/d2d_renderer.cpp
     src/ui/drag_drop.cpp

@@ -22,7 +22,9 @@ bool ShouldIgnoreEntry(const std::wstring& fileName, DWORD attributes) {
     return lower == "desktop.ini" || lower == "thumbs.db" || lower == "$recycle.bin";
 }
 
-std::string DeriveDisplayName(const std::filesystem::path& entryPath, bool isDir) {
+} // namespace
+
+std::string DeriveLinkedEntryDisplayName(const std::filesystem::path& entryPath, bool isDir) {
     if (isDir) {
         return utf8::PathToUtf8(entryPath.filename());
     }
@@ -35,8 +37,6 @@ std::string DeriveDisplayName(const std::filesystem::path& entryPath, bool isDir
     }
     return utf8::PathToUtf8(entryPath.filename());
 }
-
-} // namespace
 
 FolderSyncResult SyncLinkedFolderGroup(CategoryGroup& group) {
     FolderSyncResult summary;
@@ -93,7 +93,7 @@ FolderSyncResult SyncLinkedFolderGroup(CategoryGroup& group) {
                 item.relativePath = relUtf8;
                 item.kind = isDir ? ItemKind::Folder : ItemKind::File;
                 if (item.name.empty()) {
-                    item.name = DeriveDisplayName(fullPath, isDir);
+                    item.name = DeriveLinkedEntryDisplayName(fullPath, isDir);
                 }
                 nextItems.push_back(std::move(item));
                 existingByRel.erase(found);
@@ -101,7 +101,7 @@ FolderSyncResult SyncLinkedFolderGroup(CategoryGroup& group) {
             } else {
                 LaunchItem item;
                 item.id = utf8::GenerateUuidV4();
-                item.name = DeriveDisplayName(fullPath, isDir);
+                item.name = DeriveLinkedEntryDisplayName(fullPath, isDir);
                 item.kind = isDir ? ItemKind::Folder : ItemKind::File;
                 item.targetPath = fullUtf8;
                 item.relativePath = relUtf8;

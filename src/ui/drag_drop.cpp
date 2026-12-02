@@ -83,13 +83,30 @@ HRESULT STDMETHODCALLTYPE ExternalDropTarget::DragOver(DWORD, POINTL pt, DWORD* 
     if (pdwEffect == nullptr) {
         return E_POINTER;
     }
+    const DWORD allowed = *pdwEffect;
     if (!hasFiles_) {
         *pdwEffect = DROPEFFECT_NONE;
         return S_OK;
     }
     const POINT screenPt{pt.x, pt.y};
-    const bool accepted = callbacks_.onHover ? callbacks_.onHover(screenPt) : false;
-    *pdwEffect = accepted ? DROPEFFECT_LINK : DROPEFFECT_NONE;
+    DWORD desiredEffect = DROPEFFECT_LINK;
+    const bool accepted = callbacks_.onHover ? callbacks_.onHover(screenPt, allowed, desiredEffect)
+                                             : false;
+    if (!accepted) {
+        *pdwEffect = DROPEFFECT_NONE;
+        return S_OK;
+    }
+    DWORD masked = desiredEffect & allowed;
+    if (masked == DROPEFFECT_NONE) {
+        if ((allowed & DROPEFFECT_LINK) != 0) {
+            masked = DROPEFFECT_LINK;
+        } else if ((allowed & DROPEFFECT_COPY) != 0) {
+            masked = DROPEFFECT_COPY;
+        } else if ((allowed & DROPEFFECT_MOVE) != 0) {
+            masked = DROPEFFECT_MOVE;
+        }
+    }
+    *pdwEffect = masked;
     return S_OK;
 }
 

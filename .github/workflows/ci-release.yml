@@ -46,7 +46,7 @@ jobs:
             $v = $tag.Substring(1)
             $pre = $v.Contains("-") ? "true" : "false"
           } else {
-            $v = "1.0.0-ci"
+            $v = "1.1.0-ci"
             $pre = "true"
           }
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append

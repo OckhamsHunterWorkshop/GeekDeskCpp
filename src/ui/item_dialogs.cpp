@@ -468,7 +468,8 @@ std::optional<std::string> ShowTextInputDialog(HWND owner,
                                                std::wstring_view title,
                                                std::wstring_view promptLabel,
                                                std::string_view initialUtf8,
-                                               bool englishUi) {
+                                               bool englishUi,
+                                               int initialSelectEnd) {
     const HINSTANCE hInst = GetModuleHandleW(nullptr);
     constexpr const wchar_t* kCls = L"GeekDeskCppTextInputDlg";
     WNDCLASSEXW wc{};
@@ -542,7 +543,7 @@ std::optional<std::string> ShowTextInputDialog(HWND owner,
     }
     ShowWindow(dlg, SW_SHOW);
     SetFocus(state.edit);
-    SendMessageW(state.edit, EM_SETSEL, 0, -1);
+    SendMessageW(state.edit, EM_SETSEL, 0, static_cast<LPARAM>(initialSelectEnd));
 
     RunModalLoop(dlg, state.done);
 

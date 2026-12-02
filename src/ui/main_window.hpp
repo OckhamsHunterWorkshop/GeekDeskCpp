@@ -108,7 +108,7 @@ private:
     void OnFolderChangedNotifications();
 
     void ApplyBackdropAndPalette();
-    void RebuildDisplayedItems();
+    void RebuildDisplayedItems(bool resetStatus = true);
     void SelectGroup(std::size_t index, bool persistSelection);
     void SwitchGroupByDelta(int delta);
     void LaunchDisplayedIndex(std::size_t index);
@@ -124,9 +124,23 @@ private:
     void ApplyBackupRestored(const core::AppSettings& nextSettings,
                              const core::CatalogDocument& nextCatalog,
                              const std::filesystem::path& rollbackPath);
-    void HandleExternalDropHover(POINT screenPt, bool& outAccepted);
+    void HandleExternalDropHover(POINT screenPt,
+                                 DWORD allowedEffects,
+                                 DWORD& outEffect,
+                                 bool& outAccepted);
     void HandleExternalDropFiles(POINT screenPt, const std::vector<std::filesystem::path>& paths);
     void ProcessDeferredExternalDrops();
+    void CreateLinkedFolderSubfolderInteractive(std::size_t groupIdx);
+    void RenameLinkedFolderEntryInteractive(std::size_t groupIdx, std::size_t itemIdx);
+    void DeleteLinkedFolderEntryInteractive(std::size_t groupIdx, std::size_t itemIdx);
+    void MoveLinkedEntriesIntoFolder(std::size_t srcGroupIdx,
+                                     std::size_t dstGroupIdx,
+                                     const std::vector<std::filesystem::path>& srcPaths,
+                                     const std::filesystem::path& dstFolder,
+                                     bool showNoOpNotice);
+    void SyncLinkedGroupsMatchingDirectory(const std::filesystem::path& dir);
+    void ResyncLinkedGroupAndRefresh(std::size_t groupIdx, bool clearSelection);
+    void SelectItemById(const std::string& itemId);
     void UpdateImeCandidateWindowPosition();
     void EnsureTileVisible(std::size_t tileIndex);
     void CancelInternalDrag();
@@ -184,6 +198,8 @@ private:
     bool suppressDpiResize_ = false;
     bool suppressDiskPersist_ = false;
     bool renderPending_ = false;
+    bool renderTimerArmed_ = false;
+    std::uint64_t lastRenderTickMs_ = 0;
     int preferredColumns_ = 0;
 
     std::size_t activeGroupIndex_ = 0;
@@ -198,12 +214,18 @@ private:
     int selectedTileIdx_ = -1;
     int dropHighlightGroupIdx_ = -1;
     bool dropHighlightGrid_ = false;
+    int dropHighlightTileIdx_ = -1;
     DragKind dragCandidate_ = DragKind::None;
     bool dragActive_ = false;
     int dragStartIndex_ = -1;
     POINT dragOriginPx_{};
     int dragTargetTileIdx_ = -1;
     int dragTargetGroupIdx_ = -1;
+    bool dragTileIntoFolder_ = false;
+    float dragTileCursorXDip_ = -1.0f;
+    float dragTileCursorYDip_ = -1.0f;
+    float dragTileGrabOffsetXDip_ = 0.0f;
+    float dragTileGrabOffsetYDip_ = 0.0f;
     float dragGroupCursorYDip_ = -1.0f;
     HeaderButton hoveredHeaderBtn_ = HeaderButton::None;
     SidebarButton hoveredSidebarBtn_ = SidebarButton::None;
@@ -212,6 +234,7 @@ private:
         POINT screenPt{};
         std::size_t targetGroupIdx = 0;
         std::vector<std::filesystem::path> paths;
+        std::optional<std::filesystem::path> targetFolderPath;
     };
 
     std::string hotKeyError_;
