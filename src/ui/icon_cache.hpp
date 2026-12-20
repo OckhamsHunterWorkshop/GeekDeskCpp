@@ -62,8 +62,8 @@ private:
         const std::filesystem::path& dataRoot,
         const core::LaunchItem& item);
 
-    static constexpr std::size_t kMaxMemoryEntries = 96;
-    static constexpr std::size_t kMaxQueueCapacity = 512;
+    static constexpr std::size_t kMaxMemoryEntries = 256;
+    static constexpr std::size_t kMaxQueueCapacity = 1024;
 
     HWND notifyHwnd_ = nullptr;
     UINT notifyMsg_ = 0;

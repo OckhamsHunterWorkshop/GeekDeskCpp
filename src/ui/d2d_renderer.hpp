@@ -191,7 +191,7 @@ private:
     int backWidthPx_ = 0;
     int backHeightPx_ = 0;
 
-    static constexpr std::size_t kMaxBitmapEntries = 96;
+    static constexpr std::size_t kMaxBitmapEntries = 256;
     struct BitmapEntry {
         platform::ComPtr<ID2D1Bitmap> bitmap;
         std::list<std::string>::iterator lruIt;

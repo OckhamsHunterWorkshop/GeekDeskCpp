@@ -1052,13 +1052,13 @@ bool D2DRenderer::RenderToLayeredWindow(HWND hwnd,
                                    solidBrush_.Get());
         }
 
-        const RectDip nameRect{r.left + 32.0f, r.top, r.right - 34.0f, r.bottom};
+        const RectDip nameRect{r.left + 32.0f, r.top, r.right - 42.0f, r.bottom};
         const std::wstring wName = core::utf8::Utf8ToWide(grp.name);
         solidBrush_->SetColor(ToD2D(pal.textPrimary, rowAlpha));
         dcTarget_->DrawTextW(wName.data(), static_cast<UINT32>(wName.size()), groupFmt_.Get(),
                              ToRect(nameRect), solidBrush_.Get());
 
-        const RectDip countRect{r.right - 34.0f, r.top, r.right - 8.0f, r.bottom};
+        const RectDip countRect{r.right - 42.0f, r.top, r.right - 8.0f, r.bottom};
         const std::wstring wCount = std::to_wstring(grp.items.size());
         solidBrush_->SetColor(ToD2D(pal.textSecondary, rowAlpha));
         dcTarget_->DrawTextW(wCount.data(), static_cast<UINT32>(wCount.size()), countFmt_.Get(),
@@ -1109,14 +1109,14 @@ bool D2DRenderer::RenderToLayeredWindow(HWND hwnd,
             solidBrush_->SetColor(ToD2D(pal.accent));
             DrawFolderGlyph(dcTarget_.Get(), solidBrush_.Get(), ghostR.left + 12.0f, gcy);
 
-            const RectDip gNameRc{ghostR.left + 32.0f, ghostR.top, ghostR.right - 34.0f,
+            const RectDip gNameRc{ghostR.left + 32.0f, ghostR.top, ghostR.right - 42.0f,
                                   ghostR.bottom};
             const std::wstring wGName = core::utf8::Utf8ToWide(srcGrp.name);
             solidBrush_->SetColor(ToD2D(pal.textPrimary));
             dcTarget_->DrawTextW(wGName.data(), static_cast<UINT32>(wGName.size()),
                                  groupFmt_.Get(), ToRect(gNameRc), solidBrush_.Get());
 
-            const RectDip gCountRc{ghostR.right - 34.0f, ghostR.top, ghostR.right - 8.0f,
+            const RectDip gCountRc{ghostR.right - 42.0f, ghostR.top, ghostR.right - 8.0f,
                                    ghostR.bottom};
             const std::wstring wGCount = std::to_wstring(srcGrp.items.size());
             solidBrush_->SetColor(ToD2D(pal.textSecondary));

@@ -2266,7 +2266,7 @@ void MainWindow::RebuildDisplayedItems(bool resetStatus) {
     displayedItems_.clear();
     if (!searchQueryWide_.empty()) {
         const std::string queryUtf8 = core::utf8::WideToUtf8(searchQueryWide_);
-        const auto matches = searchEngine_.Search(queryUtf8, 64);
+        const auto matches = searchEngine_.Search(queryUtf8, 256);
         for (const auto& match : matches) {
             for (const auto& grp : catalog_.groups) {
                 if (grp.id != match.groupId) {
@@ -3264,23 +3264,28 @@ void MainWindow::ProcessDeferredExternalDrops() {
 
         std::size_t added = 0;
         std::size_t refreshedExisting = 0;
+        std::size_t skippedDuplicate = 0;
         core::CategoryGroup& targetGroup = catalog_.groups[drop.targetGroupIdx];
         for (const auto& p : drop.paths) {
             core::LaunchItem item = BuildLaunchItemFromPath(p);
-            const std::optional<std::string> movedLnk = item.lnkPath;
-            const std::string targetLower =
-                core::utf8::ToLowerAscii(core::utf8::TrimAscii(item.targetPath));
+            const core::LaunchItem probe = item;
             if (core::AddItemToManualGroup(targetGroup, std::move(item), true)) {
                 ++added;
-            } else if (movedCount > 0 && movedLnk.has_value() && !movedLnk->empty()) {
+            } else if (movedCount > 0 && probe.lnkPath.has_value() && !probe.lnkPath->empty()) {
+                bool refreshed = false;
                 for (auto& existing : targetGroup.items) {
-                    if (core::utf8::ToLowerAscii(core::utf8::TrimAscii(existing.targetPath)) ==
-                        targetLower) {
-                        existing.lnkPath = movedLnk;
+                    if (core::AreLaunchItemsDuplicateTarget(existing, probe)) {
+                        existing.lnkPath = probe.lnkPath;
                         ++refreshedExisting;
+                        refreshed = true;
                         break;
                     }
                 }
+                if (!refreshed) {
+                    ++skippedDuplicate;
+                }
+            } else {
+                ++skippedDuplicate;
             }
         }
 
@@ -3303,13 +3308,25 @@ void MainWindow::ProcessDeferredExternalDrops() {
                 statusText_ += en ? (" (" + std::to_string(fallbackCount) + " kept on Desktop)")
                                   : ("\uFF08" + std::to_string(fallbackCount) + " \u9879\u4FDD\u7559\u5728\u684C\u9762\u4EC5\u5EFA\u5165\u53E3\uFF09");
             }
+            if (skippedDuplicate > 0) {
+                statusText_ += en ? (" (" + std::to_string(skippedDuplicate) + " duplicate(s) skipped)")
+                                  : ("\uFF08\u8DF3\u8FC7 " + std::to_string(skippedDuplicate) + " \u4E2A\u91CD\u590D\u9879\uFF09");
+            }
         } else if (fallbackCount > 0) {
             statusText_ = en ? ("Desktop move skipped; added " + std::to_string(added) + " entry(s)")
                              : ("\u672A\u79FB\u52A8\u684C\u9762\u6587\u4EF6\uFF0C\u5DF2\u964D\u7EA7\u6DFB\u52A0 " +
                                 std::to_string(added) + " \u4E2A\u5165\u53E3");
+            if (skippedDuplicate > 0) {
+                statusText_ += en ? (" (" + std::to_string(skippedDuplicate) + " duplicate(s) skipped)")
+                                  : ("\uFF08\u8DF3\u8FC7 " + std::to_string(skippedDuplicate) + " \u4E2A\u91CD\u590D\u9879\uFF09");
+            }
         } else if (added > 0) {
             statusText_ = en ? ("Added " + std::to_string(added) + " item(s)")
                              : ("\u5DF2\u62D6\u5165\u6DFB\u52A0 " + std::to_string(added) + " \u4E2A\u6761\u76EE");
+            if (skippedDuplicate > 0) {
+                statusText_ += en ? (" (" + std::to_string(skippedDuplicate) + " duplicate(s) skipped)")
+                                  : ("\uFF08\u8DF3\u8FC7 " + std::to_string(skippedDuplicate) + " \u4E2A\u91CD\u590D\u9879\uFF09");
+            }
         } else {
             statusText_ = en ? "Dropped item(s) already exist" : "\u62D6\u5165\u7684\u6761\u76EE\u5DF2\u5B58\u5728";
         }

@@ -1050,3 +1050,75 @@ TEST_CASE("manual group physical entry resolution, rename policy, and folder dro
     CHECK(ClassifyFolderTileDropZone(78.1f, 0.0f, 100.0f) == TileDropZone::ReorderAfter);
     CHECK(ClassifyFolderTileDropZone(95.0f, 0.0f, 100.0f) == TileDropZone::ReorderAfter);
 }
+
+TEST_CASE("deduplication respects arguments and workingDirectory and supports large groups") {
+    CatalogDocument doc = CatalogDocument::CreateDefault();
+    REQUIRE(doc.groups.size() == 1);
+    CategoryGroup& grp = doc.groups[0];
+
+    LaunchItem pwa1;
+    pwa1.name = "PWA One";
+    pwa1.targetPath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe";
+    pwa1.arguments = "--profile-directory=Default --app-id=aaa";
+    CHECK(AddItemToManualGroup(grp, pwa1, true));
+
+    LaunchItem pwa2;
+    pwa2.name = "PWA Two";
+    pwa2.targetPath = "C:\\Program Files\\Google\\Chrome\\Application\\chrome_proxy.exe";
+    pwa2.arguments = "--profile-directory=Default --app-id=bbb";
+    CHECK(AddItemToManualGroup(grp, pwa2, true));
+
+    LaunchItem pwa1Dup;
+    pwa1Dup.name = "PWA One Dup";
+    pwa1Dup.targetPath = "c:\\program files\\google\\chrome\\application\\chrome_proxy.exe";
+    pwa1Dup.arguments = "--PROFILE-DIRECTORY=default --APP-ID=AAA";
+    CHECK_FALSE(AddItemToManualGroup(grp, pwa1Dup, true));
+
+    LaunchItem cmdA;
+    cmdA.name = "Cmd ProjA";
+    cmdA.targetPath = "C:\\Windows\\System32\\cmd.exe";
+    cmdA.workingDirectory = "D:\\ProjA";
+    CHECK(AddItemToManualGroup(grp, cmdA, true));
+
+    LaunchItem cmdB;
+    cmdB.name = "Cmd ProjB";
+    cmdB.targetPath = "C:\\Windows\\System32\\cmd.exe";
+    cmdB.workingDirectory = "D:\\ProjB";
+    CHECK(AddItemToManualGroup(grp, cmdB, true));
+
+    LaunchItem foo1;
+    foo1.name = "Foo";
+    foo1.targetPath = "C:\\Apps\\Foo.exe";
+    CHECK(AddItemToManualGroup(grp, foo1, true));
+
+    LaunchItem foo2;
+    foo2.name = "Foo With WD";
+    foo2.targetPath = "C:\\Apps\\Foo.exe";
+    foo2.workingDirectory = "C:\\Apps";
+    CHECK_FALSE(AddItemToManualGroup(grp, foo2, true));
+
+    CatalogDocument largeDoc = CatalogDocument::CreateDefault();
+    REQUIRE(largeDoc.groups.size() == 1);
+    for (int i = 0; i < 150; ++i) {
+        char nameBuf[32]{};
+        char pathBuf[64]{};
+        std::snprintf(nameBuf, sizeof(nameBuf), "Item_%03d", i);
+        std::snprintf(pathBuf, sizeof(pathBuf), "C:\\Apps\\Item_%03d.exe", i);
+        LaunchItem it;
+        it.name = nameBuf;
+        it.targetPath = pathBuf;
+        CHECK(AddItemToManualGroup(largeDoc.groups[0], std::move(it), true));
+    }
+    CHECK(largeDoc.groups[0].items.size() == 150);
+
+    const std::string json = SerializeCatalog(largeDoc);
+    const auto parsed = DeserializeCatalog(json);
+    CHECK(parsed.ok);
+    REQUIRE(parsed.value.groups.size() == 1);
+    CHECK(parsed.value.groups[0].items.size() == 150);
+
+    SearchEngine engine;
+    engine.Rebuild(parsed.value);
+    const auto matches = engine.Search("Item_", 256);
+    CHECK(matches.size() == 150);
+}

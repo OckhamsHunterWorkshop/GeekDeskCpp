@@ -84,6 +84,27 @@ bool ReorderGroup(std::vector<CategoryGroup>& groups,
     return MoveElement(groups, fromIndex, toIndex);
 }
 
+bool AreLaunchItemsDuplicateTarget(const LaunchItem& a, const LaunchItem& b) {
+    if (utf8::ToLowerAscii(utf8::TrimAscii(a.targetPath)) !=
+        utf8::ToLowerAscii(utf8::TrimAscii(b.targetPath))) {
+        return false;
+    }
+    if (utf8::ToLowerAscii(utf8::TrimAscii(a.arguments)) !=
+        utf8::ToLowerAscii(utf8::TrimAscii(b.arguments))) {
+        return false;
+    }
+    const std::string wdA = a.workingDirectory.has_value()
+                                ? utf8::ToLowerAscii(utf8::TrimAscii(*a.workingDirectory))
+                                : std::string{};
+    const std::string wdB = b.workingDirectory.has_value()
+                                ? utf8::ToLowerAscii(utf8::TrimAscii(*b.workingDirectory))
+                                : std::string{};
+    if (!wdA.empty() && !wdB.empty() && wdA != wdB) {
+        return false;
+    }
+    return true;
+}
+
 bool AddItemToManualGroup(CategoryGroup& group, LaunchItem item, bool deduplicateByTarget) {
     if (group.kind != GroupKind::Manual) {
         return false;
@@ -97,9 +118,8 @@ bool AddItemToManualGroup(CategoryGroup& group, LaunchItem item, bool deduplicat
     item.name.assign(nameTrim);
 
     if (deduplicateByTarget) {
-        const std::string newLower = utf8::ToLowerAscii(item.targetPath);
         for (const auto& existing : group.items) {
-            if (utf8::ToLowerAscii(utf8::TrimAscii(existing.targetPath)) == newLower) {
+            if (AreLaunchItemsDuplicateTarget(existing, item)) {
                 return false;
             }
         }

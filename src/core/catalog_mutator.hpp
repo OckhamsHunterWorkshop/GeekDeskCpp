@@ -28,8 +28,13 @@ bool ReorderGroup(std::vector<CategoryGroup>& groups,
                   std::size_t fromIndex,
                   std::size_t toIndex);
 
+/// Return true iff two LaunchItems represent the same launch target (case-insensitive targetPath
+/// and arguments, and matching non-empty workingDirectory when both specify one).
+[[nodiscard]] bool AreLaunchItemsDuplicateTarget(const LaunchItem& a, const LaunchItem& b);
+
 /// Add item into a Manual group. Rejects LinkedFolder groups or empty names/targets.
-/// When deduplicateByTarget is true, skips adding if a case-insensitive matching targetPath exists.
+/// When deduplicateByTarget is true, skips adding if an existing item matches via
+/// AreLaunchItemsDuplicateTarget.
 bool AddItemToManualGroup(CategoryGroup& group,
                           LaunchItem item,
                           bool deduplicateByTarget = true);
