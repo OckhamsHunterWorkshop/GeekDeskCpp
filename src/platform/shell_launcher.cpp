@@ -6,6 +6,7 @@
 
 #include <windows.h>
 #include <shellapi.h>
+#include <shlobj.h>
 
 #include <array>
 #include <filesystem>
@@ -66,6 +67,40 @@ LaunchResult LaunchCatalogItem(const core::LaunchItem& item) {
     const std::wstring file = ChooseLaunchFile(item);
     if (file.empty()) {
         result.error = "Launch target path is empty";
+        return result;
+    }
+
+    const bool isVirtualShell = (item.kind == core::ItemKind::SystemItem) ||
+                                core::utf8::IsShellVirtualPath(item.targetPath);
+    if (isVirtualShell) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(file.c_str(), nullptr, &pidl, 0, nullptr)) &&
+            pidl != nullptr) {
+            SHELLEXECUTEINFOW sei{};
+            sei.cbSize = sizeof(sei);
+            sei.fMask = SEE_MASK_IDLIST | SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
+            sei.lpIDList = pidl;
+            sei.nShow = SW_SHOWNORMAL;
+            const BOOL ok = ShellExecuteExW(&sei);
+            CoTaskMemFree(pidl);
+            if (ok) {
+                result.ok = true;
+                return result;
+            }
+        }
+
+        SHELLEXECUTEINFOW sei{};
+        sei.cbSize = sizeof(sei);
+        sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_ASYNCOK;
+        sei.lpFile = L"explorer.exe";
+        sei.lpParameters = file.c_str();
+        sei.nShow = SW_SHOWNORMAL;
+        if (!ShellExecuteExW(&sei)) {
+            result.error =
+                "ShellExecuteExW failed (Win32 error " + std::to_string(GetLastError()) + ")";
+            return result;
+        }
+        result.ok = true;
         return result;
     }
 
@@ -151,6 +186,12 @@ LaunchResult RevealItemLocation(const core::LaunchItem& item) {
             return result;
         }
         result.error = "URL items have no local file location";
+        return result;
+    }
+
+    if (item.kind == core::ItemKind::SystemItem ||
+        core::utf8::IsShellVirtualPath(item.targetPath)) {
+        result.error = "System virtual items have no local file location";
         return result;
     }
 

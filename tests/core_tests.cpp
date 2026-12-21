@@ -18,9 +18,11 @@
 #include "storage/backup_manager.hpp"
 #include "storage/json_codec.hpp"
 #include "storage/logger.hpp"
+#include "ui/drag_drop.hpp"
 #include "ui/icon_crop.hpp"
 #include "ui/theme_palette.hpp"
 
+#include <shlobj.h>
 #include <windows.h>
 
 #include <atomic>
@@ -1121,4 +1123,118 @@ TEST_CASE("deduplication respects arguments and workingDirectory and supports la
     engine.Rebuild(parsed.value);
     const auto matches = engine.Search("Item_", 256);
     CHECK(matches.size() == 150);
+}
+
+TEST_CASE("shell virtual items parse from CIDA, add to manual group, serialize, and search") {
+    CHECK(utf8::IsShellVirtualPath("::{645FF040-5081-101B-9F08-00AA002F954E}"));
+    CHECK(utf8::IsShellVirtualPath("  ::{20D04FE0-3AEA-1069-A2D8-08002B30309D}  "));
+    CHECK(utf8::IsShellVirtualPath("shell:RecycleBinFolder"));
+    CHECK(utf8::IsShellVirtualPath("SHELL:AppsFolder\\App"));
+    CHECK_FALSE(utf8::IsShellVirtualPath(""));
+    CHECK_FALSE(utf8::IsShellVirtualPath("C:\\Windows\\notepad.exe"));
+    CHECK_FALSE(utf8::IsShellVirtualPath("https://example.com"));
+    CHECK_FALSE(utf8::IsShellVirtualPath("\\\\server\\share"));
+
+    // Malformed / truncated CIDA buffers must return empty safely
+    CHECK(geekdesk::ui::ExternalDropTarget::ExtractEntriesFromCida(nullptr, 0).empty());
+    const std::uint8_t tiny[4]{1, 0, 0, 0};
+    CHECK(geekdesk::ui::ExternalDropTarget::ExtractEntriesFromCida(tiny, sizeof(tiny)).empty());
+
+    const HRESULT coHr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    const bool needCoUninit = SUCCEEDED(coHr);
+    struct CoGuard {
+        bool uninit;
+        ~CoGuard() {
+            if (uninit) {
+                CoUninitialize();
+            }
+        }
+    } coGuard{needCoUninit};
+
+    PIDLIST_ABSOLUTE recyclePidl = nullptr;
+    PIDLIST_ABSOLUTE thisPcPidl = nullptr;
+    const HRESULT hr1 = SHParseDisplayName(L"::{645FF040-5081-101B-9F08-00AA002F954E}", nullptr,
+                                           &recyclePidl, 0, nullptr);
+    const HRESULT hr2 = SHParseDisplayName(L"::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", nullptr,
+                                           &thisPcPidl, 0, nullptr);
+    struct PidlListGuard {
+        PIDLIST_ABSOLUTE p1;
+        PIDLIST_ABSOLUTE p2;
+        ~PidlListGuard() {
+            if (p1 != nullptr) {
+                CoTaskMemFree(p1);
+            }
+            if (p2 != nullptr) {
+                CoTaskMemFree(p2);
+            }
+        }
+    } pidlGuard{recyclePidl, thisPcPidl};
+
+    REQUIRE(SUCCEEDED(hr1));
+    REQUIRE(recyclePidl != nullptr);
+    REQUIRE(SUCCEEDED(hr2));
+    REQUIRE(thisPcPidl != nullptr);
+
+    const UINT sz1 = ILGetSize(recyclePidl);
+    const UINT sz2 = ILGetSize(thisPcPidl);
+    const UINT emptyDesktopPidl = 0; // 2-byte zero terminator
+    const std::size_t headerSize = sizeof(UINT) * 4;
+    const std::size_t offParent = headerSize;
+    const std::size_t offChild1 = offParent + sizeof(std::uint16_t);
+    const std::size_t offChild2 = offChild1 + sz1;
+    std::vector<std::uint8_t> cidaBuf(offChild2 + sz2, 0);
+
+    const UINT cidl = 2;
+    const UINT o0 = static_cast<UINT>(offParent);
+    const UINT o1 = static_cast<UINT>(offChild1);
+    const UINT o2 = static_cast<UINT>(offChild2);
+    std::memcpy(cidaBuf.data() + 0, &cidl, sizeof(UINT));
+    std::memcpy(cidaBuf.data() + sizeof(UINT) * 1, &o0, sizeof(UINT));
+    std::memcpy(cidaBuf.data() + sizeof(UINT) * 2, &o1, sizeof(UINT));
+    std::memcpy(cidaBuf.data() + sizeof(UINT) * 3, &o2, sizeof(UINT));
+    std::memcpy(cidaBuf.data() + offParent, &emptyDesktopPidl, sizeof(std::uint16_t));
+    std::memcpy(cidaBuf.data() + offChild1, recyclePidl, sz1);
+    std::memcpy(cidaBuf.data() + offChild2, thisPcPidl, sz2);
+
+    const auto entries =
+        geekdesk::ui::ExternalDropTarget::ExtractEntriesFromCida(cidaBuf.data(), cidaBuf.size());
+    REQUIRE(entries.size() == 2);
+    CHECK(entries[0].isVirtualShellItem);
+    CHECK(entries[1].isVirtualShellItem);
+    CHECK_FALSE(entries[0].displayName.empty());
+    CHECK_FALSE(entries[1].displayName.empty());
+    CHECK(utf8::ToLowerAscii(entries[0].parsingPath) ==
+          "::{645ff040-5081-101b-9f08-00aa002f954e}");
+    CHECK(utf8::ToLowerAscii(entries[1].parsingPath) ==
+          "::{20d04fe0-3aea-1069-a2d8-08002b30309d}");
+
+    CatalogDocument doc = CatalogDocument::CreateDefault();
+    REQUIRE(doc.groups.size() == 1);
+    for (const auto& entry : entries) {
+        LaunchItem it;
+        it.kind = ItemKind::SystemItem;
+        it.name = entry.displayName;
+        it.targetPath = entry.parsingPath;
+        CHECK(AddItemToManualGroup(doc.groups[0], std::move(it), true));
+    }
+    LaunchItem dupRecycle;
+    dupRecycle.kind = ItemKind::SystemItem;
+    dupRecycle.name = "Recycle Dup";
+    dupRecycle.targetPath = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+    CHECK_FALSE(AddItemToManualGroup(doc.groups[0], dupRecycle, true));
+
+    CHECK_FALSE(ResolvePhysicalDiskEntry(doc.groups[0].items[0]).has_value());
+
+    const std::string json = SerializeCatalog(doc);
+    const auto parsed = DeserializeCatalog(json);
+    CHECK(parsed.ok);
+    REQUIRE(parsed.value.groups.size() == 1);
+    REQUIRE(parsed.value.groups[0].items.size() == 2);
+    CHECK(parsed.value.groups[0].items[0].kind == ItemKind::SystemItem);
+    CHECK(parsed.value.groups[0].items[1].kind == ItemKind::SystemItem);
+
+    SearchEngine engine;
+    engine.Rebuild(parsed.value);
+    const auto found = engine.Search(entries[0].displayName, 10);
+    CHECK_FALSE(found.empty());
 }

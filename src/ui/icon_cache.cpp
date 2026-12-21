@@ -241,6 +241,34 @@ bool ExtractFallbackHIcon(IWICImagingFactory* factory,
     return ok;
 }
 
+bool ExtractFallbackPidlHIcon(IWICImagingFactory* factory,
+                              const std::wstring& parsingPath,
+                              BgraImage& outImage) {
+    if (factory == nullptr || parsingPath.empty()) {
+        return false;
+    }
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (FAILED(SHParseDisplayName(parsingPath.c_str(), nullptr, &pidl, 0, nullptr)) ||
+        pidl == nullptr) {
+        return false;
+    }
+    SHFILEINFOW sfi{};
+    const DWORD_PTR shRes = SHGetFileInfoW(reinterpret_cast<LPCWSTR>(pidl), 0, &sfi, sizeof(sfi),
+                                           SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON);
+    CoTaskMemFree(pidl);
+    if (shRes == 0 || sfi.hIcon == nullptr) {
+        return false;
+    }
+
+    bool ok = false;
+    platform::ComPtr<IWICBitmap> wicBitmap;
+    if (SUCCEEDED(factory->CreateBitmapFromHICON(sfi.hIcon, wicBitmap.ReleaseAndGetAddressOf()))) {
+        ok = ConvertWicSourceToPbgra(factory, wicBitmap.Get(), 0, outImage);
+    }
+    DestroyIcon(sfi.hIcon);
+    return ok;
+}
+
 bool ExtractLaunchItemIcon(IWICImagingFactory* factory,
                            const std::filesystem::path& dataRoot,
                            const core::LaunchItem& item,
@@ -280,11 +308,15 @@ bool ExtractLaunchItemIcon(IWICImagingFactory* factory,
         const std::wstring targetW = core::utf8::Utf8ToWide(item.targetPath);
         const std::filesystem::path targetFs(targetW);
         std::error_code ec;
-        const bool existsOnDisk = std::filesystem::exists(targetFs, ec) ||
-                                  targetW.starts_with(L"::") || targetW.starts_with(L"shell:");
+        const bool isVirtualShell = (item.kind == core::ItemKind::SystemItem) ||
+                                    core::utf8::IsShellVirtualPath(item.targetPath);
+        const bool existsOnDisk = isVirtualShell || std::filesystem::exists(targetFs, ec);
 
         if (existsOnDisk && ExtractViaShellImageFactory(factory, targetW, outImage)) {
             extracted = true;
+        }
+        if (!extracted && isVirtualShell) {
+            extracted = ExtractFallbackPidlHIcon(factory, targetW, outImage);
         }
         if (!extracted && item.lnkPath.has_value() && !item.lnkPath->empty()) {
             const std::wstring lnkW = core::utf8::Utf8ToWide(*item.lnkPath);

@@ -1,8 +1,43 @@
 #include "ui/drag_drop.hpp"
 
+#include "core/utf8.hpp"
+#include "platform/com_ptr.hpp"
+
 #include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+
+#include <cstdint>
+#include <unordered_set>
 
 namespace geekdesk::ui {
+
+namespace {
+
+CLIPFORMAT GetShellIdListFormat() noexcept {
+    static const CLIPFORMAT cf = static_cast<CLIPFORMAT>(RegisterClipboardFormatW(CFSTR_SHELLIDLIST));
+    return cf;
+}
+
+struct PidlGuard {
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    ~PidlGuard() {
+        if (pidl != nullptr) {
+            ILFree(pidl);
+        }
+    }
+};
+
+struct CoTaskMemStrGuard {
+    PWSTR ptr = nullptr;
+    ~CoTaskMemStrGuard() {
+        if (ptr != nullptr) {
+            CoTaskMemFree(ptr);
+        }
+    }
+};
+
+} // namespace
 
 ExternalDropTarget::ExternalDropTarget(DropTargetCallbacks callbacks)
     : callbacks_(std::move(callbacks)) {}
@@ -32,42 +67,174 @@ ULONG STDMETHODCALLTYPE ExternalDropTarget::Release() {
     return next;
 }
 
-bool ExternalDropTarget::HasFileDropFormat(IDataObject* pDataObj) {
+bool ExternalDropTarget::HasSupportedDropFormat(IDataObject* pDataObj) {
     if (pDataObj == nullptr) {
         return false;
     }
-    FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    return SUCCEEDED(pDataObj->QueryGetData(&fmt));
+    FORMATETC hdropFmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    if (SUCCEEDED(pDataObj->QueryGetData(&hdropFmt))) {
+        return true;
+    }
+    const CLIPFORMAT cfShellIdList = GetShellIdListFormat();
+    if (cfShellIdList != 0) {
+        FORMATETC cidaFmt{cfShellIdList, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        if (SUCCEEDED(pDataObj->QueryGetData(&cidaFmt))) {
+            return true;
+        }
+    }
+    return false;
 }
 
-std::vector<std::filesystem::path> ExternalDropTarget::ExtractFilePaths(IDataObject* pDataObj) {
-    std::vector<std::filesystem::path> out;
+std::vector<DroppedEntry> ExternalDropTarget::ExtractEntriesFromCida(const void* cidaBytes,
+                                                                     std::size_t byteSize) {
+    std::vector<DroppedEntry> out;
+    if (cidaBytes == nullptr || byteSize < sizeof(CIDA)) {
+        return out;
+    }
+    const auto* cida = static_cast<const CIDA*>(cidaBytes);
+    if (cida->cidl == 0) {
+        return out;
+    }
+    const std::size_t count = static_cast<std::size_t>(cida->cidl);
+    if (count > (byteSize / sizeof(UINT))) {
+        return out;
+    }
+    const std::size_t headerSize = sizeof(UINT) + (count + 1u) * sizeof(UINT);
+    if (headerSize > byteSize || static_cast<std::size_t>(cida->aoffset[0]) >= byteSize) {
+        return out;
+    }
+
+    const auto* base = static_cast<const std::uint8_t*>(cidaBytes);
+    const auto* parentPidl = reinterpret_cast<PCIDLIST_ABSOLUTE>(base + cida->aoffset[0]);
+
+    std::unordered_set<std::string> seenFs;
+    std::unordered_set<std::string> seenVirtual;
+    out.reserve(count);
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t offset = static_cast<std::size_t>(cida->aoffset[i + 1]);
+        if (offset >= byteSize) {
+            continue;
+        }
+        const auto* childPidl = reinterpret_cast<PCUIDLIST_RELATIVE>(base + offset);
+        PidlGuard fullPidl{ILCombine(parentPidl, childPidl)};
+        if (fullPidl.pidl == nullptr) {
+            continue;
+        }
+
+        platform::ComPtr<IShellItem> item;
+        if (FAILED(SHCreateItemFromIDList(fullPidl.pidl,
+                                          IID_PPV_ARGS(item.ReleaseAndGetAddressOf()))) ||
+            !item) {
+            continue;
+        }
+
+        CoTaskMemStrGuard rawFs;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &rawFs.ptr)) &&
+            rawFs.ptr != nullptr && rawFs.ptr[0] != L'\0') {
+            std::filesystem::path fsPath(rawFs.ptr);
+            const std::string key = core::utf8::ToLowerAscii(core::utf8::PathToUtf8(fsPath));
+            if (seenFs.insert(key).second) {
+                out.push_back(DroppedEntry{false, std::move(fsPath), {}, {}});
+            }
+            continue;
+        }
+
+        CoTaskMemStrGuard rawParsing;
+        if (FAILED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &rawParsing.ptr)) ||
+            rawParsing.ptr == nullptr || rawParsing.ptr[0] == L'\0') {
+            continue;
+        }
+        std::string parsingPath = core::utf8::WideToUtf8(rawParsing.ptr);
+        if (parsingPath.empty()) {
+            continue;
+        }
+        const std::string virtualKey = core::utf8::ToLowerAscii(parsingPath);
+        if (!seenVirtual.insert(virtualKey).second) {
+            continue;
+        }
+
+        std::string displayName;
+        CoTaskMemStrGuard rawDisplay;
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &rawDisplay.ptr)) &&
+            rawDisplay.ptr != nullptr && rawDisplay.ptr[0] != L'\0') {
+            displayName = core::utf8::WideToUtf8(rawDisplay.ptr);
+        }
+        if (displayName.empty()) {
+            displayName = parsingPath;
+        }
+        out.push_back(DroppedEntry{true, {}, std::move(parsingPath), std::move(displayName)});
+    }
+    return out;
+}
+
+std::vector<DroppedEntry> ExternalDropTarget::ExtractDroppedEntries(IDataObject* pDataObj) {
+    std::vector<DroppedEntry> out;
     if (pDataObj == nullptr) {
         return out;
     }
-    FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
-    STGMEDIUM stg{};
-    if (FAILED(pDataObj->GetData(&fmt, &stg))) {
-        return out;
+
+    std::unordered_set<std::string> seenFs;
+    std::unordered_set<std::string> seenVirtual;
+
+    FORMATETC hdropFmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+    STGMEDIUM hdropStg{};
+    if (SUCCEEDED(pDataObj->GetData(&hdropFmt, &hdropStg))) {
+        if (HDROP hDrop = static_cast<HDROP>(GlobalLock(hdropStg.hGlobal)); hDrop != nullptr) {
+            const UINT count = DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0);
+            out.reserve(count);
+            for (UINT i = 0; i < count; ++i) {
+                const UINT len = DragQueryFileW(hDrop, i, nullptr, 0);
+                if (len == 0) {
+                    continue;
+                }
+                std::wstring pathBuf(len + 1, L'\0');
+                if (DragQueryFileW(hDrop, i, pathBuf.data(), len + 1) > 0) {
+                    pathBuf.resize(len);
+                    std::filesystem::path fsPath(std::move(pathBuf));
+                    const std::string key =
+                        core::utf8::ToLowerAscii(core::utf8::PathToUtf8(fsPath));
+                    if (seenFs.insert(key).second) {
+                        out.push_back(DroppedEntry{false, std::move(fsPath), {}, {}});
+                    }
+                }
+            }
+            GlobalUnlock(hdropStg.hGlobal);
+        }
+        ReleaseStgMedium(&hdropStg);
     }
 
-    if (HDROP hDrop = static_cast<HDROP>(GlobalLock(stg.hGlobal)); hDrop != nullptr) {
-        const UINT count = DragQueryFileW(hDrop, 0xFFFFFFFFu, nullptr, 0);
-        out.reserve(count);
-        for (UINT i = 0; i < count; ++i) {
-            const UINT len = DragQueryFileW(hDrop, i, nullptr, 0);
-            if (len == 0) {
-                continue;
+    const CLIPFORMAT cfShellIdList = GetShellIdListFormat();
+    if (cfShellIdList != 0) {
+        FORMATETC cidaFmt{cfShellIdList, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+        STGMEDIUM cidaStg{};
+        if (SUCCEEDED(pDataObj->GetData(&cidaFmt, &cidaStg))) {
+            if (cidaStg.hGlobal != nullptr) {
+                const SIZE_T bytes = GlobalSize(cidaStg.hGlobal);
+                if (const void* locked = GlobalLock(cidaStg.hGlobal); locked != nullptr) {
+                    auto cidaEntries =
+                        ExtractEntriesFromCida(locked, static_cast<std::size_t>(bytes));
+                    for (auto& entry : cidaEntries) {
+                        if (entry.isVirtualShellItem) {
+                            const std::string key = core::utf8::ToLowerAscii(entry.parsingPath);
+                            if (seenVirtual.insert(key).second) {
+                                out.push_back(std::move(entry));
+                            }
+                        } else if (!entry.filePath.empty()) {
+                            const std::string key =
+                                core::utf8::ToLowerAscii(core::utf8::PathToUtf8(entry.filePath));
+                            if (seenFs.insert(key).second) {
+                                out.push_back(std::move(entry));
+                            }
+                        }
+                    }
+                    GlobalUnlock(cidaStg.hGlobal);
+                }
             }
-            std::wstring pathBuf(len + 1, L'\0');
-            if (DragQueryFileW(hDrop, i, pathBuf.data(), len + 1) > 0) {
-                pathBuf.resize(len);
-                out.emplace_back(std::move(pathBuf));
-            }
+            ReleaseStgMedium(&cidaStg);
         }
-        GlobalUnlock(stg.hGlobal);
     }
-    ReleaseStgMedium(&stg);
+
     return out;
 }
 
@@ -75,7 +242,7 @@ HRESULT STDMETHODCALLTYPE ExternalDropTarget::DragEnter(IDataObject* pDataObj,
                                                         DWORD grfKeyState,
                                                         POINTL pt,
                                                         DWORD* pdwEffect) {
-    hasFiles_ = HasFileDropFormat(pDataObj);
+    hasFiles_ = HasSupportedDropFormat(pDataObj);
     return DragOver(grfKeyState, pt, pdwEffect);
 }
 
@@ -131,10 +298,10 @@ HRESULT STDMETHODCALLTYPE ExternalDropTarget::Drop(IDataObject* pDataObj,
     }
 
     handlingDrop_ = true;
-    const auto paths = ExtractFilePaths(pDataObj);
+    const auto entries = ExtractDroppedEntries(pDataObj);
     const POINT screenPt{pt.x, pt.y};
-    if (!paths.empty() && callbacks_.onDrop) {
-        callbacks_.onDrop(screenPt, paths);
+    if (!entries.empty() && callbacks_.onDrop) {
+        callbacks_.onDrop(screenPt, entries);
         *pdwEffect = DROPEFFECT_LINK;
     } else {
         *pdwEffect = DROPEFFECT_NONE;

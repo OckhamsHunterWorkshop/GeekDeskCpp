@@ -38,6 +38,10 @@ namespace geekdesk::core::utf8 {
 /// Trim whitespace, strip outer quotes, expand %ENV_VAR%, and normalize separators.
 [[nodiscard]] std::filesystem::path NormalizeWindowsPathInput(std::wstring_view input);
 
+/// Return true iff utf8Path (after trimming ASCII whitespace) is a Windows Shell virtual
+/// namespace path (e.g. "::{645FF040-...}" or case-insensitive "shell:...").
+[[nodiscard]] bool IsShellVirtualPath(std::string_view utf8Path);
+
 /// Generate a lowercase RFC 4122 UUID string via CoCreateGuid.
 [[nodiscard]] std::string GenerateUuidV4();
 

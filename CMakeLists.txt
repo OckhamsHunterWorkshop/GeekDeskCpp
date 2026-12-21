@@ -76,6 +76,7 @@ add_library(geekdesk_core STATIC
     src/storage/logger.cpp
     src/ui/theme_palette.cpp
     src/ui/icon_crop.cpp
+    src/ui/drag_drop.cpp
 )
 
 target_include_directories(geekdesk_core PUBLIC
@@ -139,7 +140,6 @@ add_executable(GeekDeskCpp WIN32
     src/platform/shell_file_ops.cpp
     src/ui/icon_cache.cpp
     src/ui/d2d_renderer.cpp
-    src/ui/drag_drop.cpp
     src/ui/context_menus.cpp
     src/ui/item_dialogs.cpp
     src/ui/settings_window.cpp

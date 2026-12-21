@@ -128,7 +128,7 @@ private:
                                  DWORD allowedEffects,
                                  DWORD& outEffect,
                                  bool& outAccepted);
-    void HandleExternalDropFiles(POINT screenPt, const std::vector<std::filesystem::path>& paths);
+    void HandleExternalDropFiles(POINT screenPt, const std::vector<DroppedEntry>& entries);
     void ProcessDeferredExternalDrops();
     void CreateLinkedFolderSubfolderInteractive(std::size_t groupIdx);
     void RenameLinkedFolderEntryInteractive(std::size_t groupIdx, std::size_t itemIdx);
@@ -233,7 +233,7 @@ private:
     struct PendingExternalDrop {
         POINT screenPt{};
         std::size_t targetGroupIdx = 0;
-        std::vector<std::filesystem::path> paths;
+        std::vector<DroppedEntry> entries;
         std::optional<std::filesystem::path> targetFolderPath;
     };
 

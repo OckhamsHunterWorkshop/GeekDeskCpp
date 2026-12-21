@@ -355,7 +355,7 @@ bool MainWindow::Create(HINSTANCE hInstance, bool registerSystemHooks) {
         // Synchronize startup AutoStart registry state with settings.behavior.autoStart cleanly
         (void)platform::SetAutoStartEnabled(settings_.behavior.autoStart);
 
-        // Register external OLE drop target (CF_HDROP) & start LinkedFolder real-time watcher
+        // Register external OLE drop target (CF_HDROP & CFSTR_SHELLIDLIST) & start LinkedFolder real-time watcher
         DropTargetCallbacks dtCb;
         dtCb.onHover = [this](POINT screenPt, DWORD allowedEffects, DWORD& outEffect) {
             bool accepted = false;
@@ -370,8 +370,8 @@ bool MainWindow::Create(HINSTANCE hInstance, bool registerSystemHooks) {
                 RequestRender();
             }
         };
-        dtCb.onDrop = [this](POINT screenPt, const std::vector<std::filesystem::path>& paths) {
-            HandleExternalDropFiles(screenPt, paths);
+        dtCb.onDrop = [this](POINT screenPt, const std::vector<DroppedEntry>& entries) {
+            HandleExternalDropFiles(screenPt, entries);
         };
         dropTarget_.Attach(new ExternalDropTarget(std::move(dtCb)));
         if (SUCCEEDED(RegisterDragDrop(hwnd_, dropTarget_.Get()))) {
@@ -3100,7 +3100,7 @@ void MainWindow::HandleExternalDropHover(POINT screenPt,
 }
 
 void MainWindow::HandleExternalDropFiles(POINT screenPt,
-                                         const std::vector<std::filesystem::path>& paths) {
+                                         const std::vector<DroppedEntry>& entries) {
     POINT clientPt = screenPt;
     ScreenToClient(hwnd_, &clientPt);
     const float xDip = PxToDip(clientPt.x);
@@ -3116,7 +3116,7 @@ void MainWindow::HandleExternalDropFiles(POINT screenPt,
         return;
     }
 
-    if (targetGroupIdx >= catalog_.groups.size() || paths.empty()) {
+    if (targetGroupIdx >= catalog_.groups.size() || entries.empty()) {
         return;
     }
 
@@ -3141,7 +3141,7 @@ void MainWindow::HandleExternalDropFiles(POINT screenPt,
     }
 
     pendingExternalDrops_.push_back(
-        PendingExternalDrop{screenPt, targetGroupIdx, paths, std::move(targetFolderPath)});
+        PendingExternalDrop{screenPt, targetGroupIdx, entries, std::move(targetFolderPath)});
     PostMessageW(hwnd_, kMsgDeferredExternalDrop, 0, 0);
 }
 
@@ -3155,7 +3155,21 @@ void MainWindow::ProcessDeferredExternalDrops() {
         }
 
         const bool en = core::IsEnglishUi(settings_.appearance.language);
+        std::vector<std::filesystem::path> fsPaths;
+        fsPaths.reserve(drop.entries.size());
+        for (const auto& entry : drop.entries) {
+            if (!entry.isVirtualShellItem && !entry.filePath.empty()) {
+                fsPaths.push_back(entry.filePath);
+            }
+        }
+
         if (catalog_.groups[drop.targetGroupIdx].kind == core::GroupKind::LinkedFolder) {
+            if (fsPaths.empty()) {
+                statusText_ = en ? "System virtual items can only be added to manual groups"
+                                 : "\u7CFB\u7EDF\u865A\u62DF\u9879\u53EA\u80FD\u6DFB\u52A0\u5230\u624B\u52A8\u5206\u7EC4";
+                RequestRender();
+                continue;
+            }
             std::filesystem::path dstFolder;
             if (drop.targetFolderPath.has_value() && !drop.targetFolderPath->empty()) {
                 dstFolder = *drop.targetFolderPath;
@@ -3177,7 +3191,7 @@ void MainWindow::ProcessDeferredExternalDrops() {
                 settings_.state.lastSelectedGroupId = catalog_.groups[drop.targetGroupIdx].id;
                 ScheduleSaveSettings();
             }
-            MoveLinkedEntriesIntoFolder(drop.targetGroupIdx, drop.targetGroupIdx, drop.paths,
+            MoveLinkedEntriesIntoFolder(drop.targetGroupIdx, drop.targetGroupIdx, fsPaths,
                                         dstFolder, true);
             continue;
         }
@@ -3187,15 +3201,22 @@ void MainWindow::ProcessDeferredExternalDrops() {
         }
 
         if (drop.targetFolderPath.has_value() && !drop.targetFolderPath->empty()) {
-            MoveLinkedEntriesIntoFolder(drop.targetGroupIdx, drop.targetGroupIdx, drop.paths,
+            if (fsPaths.empty()) {
+                statusText_ = en ? "System virtual items can only be added to manual groups"
+                                 : "\u7CFB\u7EDF\u865A\u62DF\u9879\u53EA\u80FD\u6DFB\u52A0\u5230\u624B\u52A8\u5206\u7EC4";
+                RequestRender();
+                continue;
+            }
+            MoveLinkedEntriesIntoFolder(drop.targetGroupIdx, drop.targetGroupIdx, fsPaths,
                                         *drop.targetFolderPath, true);
             continue;
         }
 
         const core::DesktopKnownFolders desktops = platform::GetSystemDesktopFolders();
         std::vector<std::size_t> desktopIndices;
-        for (std::size_t i = 0; i < drop.paths.size(); ++i) {
-            if (core::IsDirectChildOfDesktop(drop.paths[i], desktops)) {
+        for (std::size_t i = 0; i < drop.entries.size(); ++i) {
+            if (!drop.entries[i].isVirtualShellItem && !drop.entries[i].filePath.empty() &&
+                core::IsDirectChildOfDesktop(drop.entries[i].filePath, desktops)) {
                 desktopIndices.push_back(i);
             }
         }
@@ -3241,14 +3262,14 @@ void MainWindow::ProcessDeferredExternalDrops() {
                 std::vector<std::filesystem::path> desktopSources;
                 desktopSources.reserve(desktopIndices.size());
                 for (const std::size_t idx : desktopIndices) {
-                    desktopSources.push_back(drop.paths[idx]);
+                    desktopSources.push_back(drop.entries[idx].filePath);
                 }
 
                 const platform::ShellMoveBatchResult moveRes =
                     platform::MovePathsWithShellOperation(hwnd_, desktopSources, destDir);
                 for (std::size_t k = 0; k < desktopIndices.size() && k < moveRes.finalPaths.size();
                      ++k) {
-                    drop.paths[desktopIndices[k]] = moveRes.finalPaths[k];
+                    drop.entries[desktopIndices[k]].filePath = moveRes.finalPaths[k];
                 }
                 movedCount = moveRes.movedCount;
                 fallbackCount = moveRes.fallbackCount;
@@ -3266,8 +3287,16 @@ void MainWindow::ProcessDeferredExternalDrops() {
         std::size_t refreshedExisting = 0;
         std::size_t skippedDuplicate = 0;
         core::CategoryGroup& targetGroup = catalog_.groups[drop.targetGroupIdx];
-        for (const auto& p : drop.paths) {
-            core::LaunchItem item = BuildLaunchItemFromPath(p);
+        for (const auto& entry : drop.entries) {
+            core::LaunchItem item;
+            if (entry.isVirtualShellItem) {
+                item.id = core::utf8::GenerateUuidV4();
+                item.kind = core::ItemKind::SystemItem;
+                item.name = entry.displayName.empty() ? entry.parsingPath : entry.displayName;
+                item.targetPath = entry.parsingPath;
+            } else {
+                item = BuildLaunchItemFromPath(entry.filePath);
+            }
             const core::LaunchItem probe = item;
             if (core::AddItemToManualGroup(targetGroup, std::move(item), true)) {
                 ++added;

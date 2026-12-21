@@ -197,6 +197,17 @@ std::filesystem::path NormalizeWindowsPathInput(std::wstring_view input) {
     return normalized;
 }
 
+bool IsShellVirtualPath(std::string_view utf8Path) {
+    const std::string_view trimmed = TrimAscii(utf8Path);
+    if (trimmed.size() >= 2 && trimmed[0] == ':' && trimmed[1] == ':') {
+        return true;
+    }
+    if (trimmed.size() >= 6 && ToLowerAscii(trimmed.substr(0, 6)) == "shell:") {
+        return true;
+    }
+    return false;
+}
+
 std::string GenerateUuidV4() {
     GUID guid{};
     if (FAILED(CoCreateGuid(&guid))) {
