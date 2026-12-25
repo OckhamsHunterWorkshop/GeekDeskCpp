@@ -1,6 +1,6 @@
 ﻿#Requires -Version 5.1
 param(
-    [string]$Version = "1.1.2",
+    [string]$Version = "1.1.3",
     [ValidateSet("msvc-release", "mingw-release")]
     [string]$Preset = "msvc-release",
     [switch]$SkipCleanBuild
