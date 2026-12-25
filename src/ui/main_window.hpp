@@ -240,6 +240,9 @@ private:
     std::string hotKeyError_;
     std::string statusText_;
     std::uint64_t lastShownTickMs_ = 0;
+    bool wasForegroundSinceShow_ = false;
+    bool reassertedForeground_ = false;
+    HWND initialForeignFg_ = nullptr;
     std::deque<PendingExternalDrop> pendingExternalDrops_;
 };
 

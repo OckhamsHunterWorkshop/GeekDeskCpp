@@ -28,6 +28,8 @@ std::string_view ToString(HidePolicy value) {
         return "AfterLaunch";
     case HidePolicy::ManualOnly:
         return "ManualOnly";
+    case HidePolicy::OnDeactivateOrLaunch:
+        return "OnDeactivateOrLaunch";
     }
     return "AfterLaunch";
 }
@@ -37,6 +39,8 @@ std::optional<HidePolicy> ParseHidePolicy(std::string_view text) {
                                            {"OnDeactivate", HidePolicy::OnDeactivate},
                                            {"AfterLaunch", HidePolicy::AfterLaunch},
                                            {"ManualOnly", HidePolicy::ManualOnly},
+                                           {"OnDeactivateOrLaunch",
+                                            HidePolicy::OnDeactivateOrLaunch},
                                        });
 }
 

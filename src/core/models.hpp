@@ -11,7 +11,16 @@ enum class HidePolicy {
     OnDeactivate = 1,
     AfterLaunch = 2,
     ManualOnly = 3,
+    OnDeactivateOrLaunch = 4,
 };
+
+[[nodiscard]] constexpr bool ShouldHideOnDeactivate(HidePolicy value) noexcept {
+    return value == HidePolicy::OnDeactivate || value == HidePolicy::OnDeactivateOrLaunch;
+}
+
+[[nodiscard]] constexpr bool ShouldHideAfterLaunch(HidePolicy value) noexcept {
+    return value == HidePolicy::AfterLaunch || value == HidePolicy::OnDeactivateOrLaunch;
+}
 
 enum class SearchActivationMode {
     HotKeyOnly = 0,
@@ -115,6 +124,7 @@ struct BehaviorSettings {
     bool hoverSwitchGroup = false;
     SearchActivationMode searchActivation = SearchActivationMode::HotKeyOnly;
     bool autoStart = false;
+    bool autoStartSilent = false;
     SortOrder groupSort = SortOrder::Custom;
     SortOrder itemSort = SortOrder::Custom;
     int backupRetentionDays = 7;

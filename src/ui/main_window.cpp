@@ -55,6 +55,7 @@ constexpr UINT_PTR kTimerCaret = 1;
 constexpr UINT_PTR kTimerHoverGroup = 2;
 constexpr UINT_PTR kTimerResumeRecover = 3;
 constexpr UINT_PTR kTimerRenderThrottle = 4;
+constexpr UINT_PTR kTimerFocusWatch = 5;
 
 constexpr std::uint64_t kMinRenderIntervalMs = 16;
 
@@ -353,7 +354,8 @@ bool MainWindow::Create(HINSTANCE hInstance, bool registerSystemHooks) {
         }
 
         // Synchronize startup AutoStart registry state with settings.behavior.autoStart cleanly
-        (void)platform::SetAutoStartEnabled(settings_.behavior.autoStart);
+        (void)platform::SetAutoStartEnabled(settings_.behavior.autoStart,
+                                            settings_.behavior.autoStartSilent);
 
         // Register external OLE drop target (CF_HDROP & CFSTR_SHELLIDLIST) & start LinkedFolder real-time watcher
         DropTargetCallbacks dtCb;
@@ -446,7 +448,16 @@ void MainWindow::ShowAndPosition() {
     }
     ShowWindow(hwnd_, SW_SHOW);
     lastShownTickMs_ = GetTickCount64();
+    reassertedForeground_ = false;
     ForceWindowForeground(hwnd_);
+    {
+        const HWND fg = GetForegroundWindow();
+        wasForegroundSinceShow_ = (fg == hwnd_);
+        initialForeignFg_ = wasForegroundSinceShow_ ? nullptr : fg;
+    }
+    if (core::ShouldHideOnDeactivate(settings_.window.hidePolicy)) {
+        SetTimer(hwnd_, kTimerFocusWatch, 120, nullptr);
+    }
 
     caretVisible_ = true;
     SetTimer(hwnd_, kTimerCaret, 530, nullptr);
@@ -462,6 +473,10 @@ void MainWindow::HideWindow() {
     KillTimer(hwnd_, kTimerCaret);
     KillTimer(hwnd_, kTimerHoverGroup);
     KillTimer(hwnd_, kTimerRenderThrottle);
+    KillTimer(hwnd_, kTimerFocusWatch);
+    wasForegroundSinceShow_ = false;
+    reassertedForeground_ = false;
+    initialForeignFg_ = nullptr;
     imeCompWide_.clear();
     if (HIMC himc = ImmGetContext(hwnd_); himc != nullptr) {
         ImmNotifyIME(himc, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
@@ -746,10 +761,17 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
 
     case WM_ACTIVATE:
-        if (LOWORD(wParam) == WA_INACTIVE && settings_.window.hidePolicy == core::HidePolicy::OnDeactivate &&
-            !inTrayMenu_ && modalDepth_ == 0 && !settingsWindow_.IsOpen() &&
-            (GetTickCount64() - lastShownTickMs_ > 180)) {
-            HideWindow();
+        if (LOWORD(wParam) != WA_INACTIVE) {
+            wasForegroundSinceShow_ = true;
+            initialForeignFg_ = nullptr;
+        } else if (core::ShouldHideOnDeactivate(settings_.window.hidePolicy) &&
+                   !inTrayMenu_ && modalDepth_ == 0 && !settingsWindow_.IsOpen()) {
+            if (GetTickCount64() - lastShownTickMs_ > 180) {
+                HideWindow();
+            } else if (!reassertedForeground_) {
+                reassertedForeground_ = true;
+                ForceWindowForeground(hwnd_);
+            }
         }
         return 0;
 
@@ -869,6 +891,43 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             if (IsWindowVisible(hwnd_)) {
                 (void)PresentLayeredFrame();
             }
+        } else if (wParam == kTimerFocusWatch) {
+            if (!IsWindowVisible(hwnd_) ||
+                !core::ShouldHideOnDeactivate(settings_.window.hidePolicy)) {
+                KillTimer(hwnd_, kTimerFocusWatch);
+                return 0;
+            }
+            if (inTrayMenu_ || modalDepth_ > 0 || settingsWindow_.IsOpen() ||
+                (GetTickCount64() - lastShownTickMs_ <= 180)) {
+                return 0;
+            }
+            const HWND fg = GetForegroundWindow();
+            DWORD fgPid = 0;
+            if (fg != nullptr) {
+                GetWindowThreadProcessId(fg, &fgPid);
+            }
+            if (fg == hwnd_ || (fg != nullptr && fgPid == GetCurrentProcessId())) {
+                wasForegroundSinceShow_ = true;
+                initialForeignFg_ = nullptr;
+                return 0;
+            }
+            if (wasForegroundSinceShow_) {
+                HideWindow();
+                return 0;
+            }
+            if (fg != initialForeignFg_) {
+                HideWindow();
+                return 0;
+            }
+            if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
+                (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) {
+                POINT pt{};
+                RECT rc{};
+                if (GetCursorPos(&pt) && GetWindowRect(hwnd_, &rc) && !PtInRect(&rc, pt)) {
+                    HideWindow();
+                    return 0;
+                }
+            }
         }
         return 0;
 
@@ -879,6 +938,10 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         KillTimer(hwnd_, kTimerHoverGroup);
         KillTimer(hwnd_, kTimerResumeRecover);
         KillTimer(hwnd_, kTimerRenderThrottle);
+        KillTimer(hwnd_, kTimerFocusWatch);
+        wasForegroundSinceShow_ = false;
+        reassertedForeground_ = false;
+        initialForeignFg_ = nullptr;
         if (wtsRegistered_) {
             WTSUnRegisterSessionNotification(hwnd_);
             wtsRegistered_ = false;
@@ -1685,7 +1748,7 @@ void MainWindow::OnRightButtonUp(int xPx, int yPx) {
                     launchedItem.launchCount += 1;
                     launchedItem.lastLaunchedAt = CurrentUtcIsoTimestamp();
                     ScheduleSaveCatalog();
-                    if (settings_.window.hidePolicy == core::HidePolicy::AfterLaunch) {
+                    if (core::ShouldHideAfterLaunch(settings_.window.hidePolicy)) {
                         HideWindow();
                     }
                 } else {
@@ -2188,7 +2251,7 @@ void MainWindow::OnTrayIconEvent(LPARAM lParam) {
             break;
         case platform::TrayCommand::ToggleAutoStart: {
             const bool next = !platform::IsAutoStartEnabled();
-            if (platform::SetAutoStartEnabled(next)) {
+            if (platform::SetAutoStartEnabled(next, settings_.behavior.autoStartSilent)) {
                 settings_.behavior.autoStart = next;
                 ScheduleSaveSettings();
             }
@@ -2523,7 +2586,7 @@ void MainWindow::LaunchDisplayedIndex(std::size_t index) {
     } else {
         statusText_ = "\u5DF2\u542F\u52A8: " + launchedName;
     }
-    if (settings_.window.hidePolicy == core::HidePolicy::AfterLaunch) {
+    if (core::ShouldHideAfterLaunch(settings_.window.hidePolicy)) {
         HideWindow();
     } else {
         RequestRender();
@@ -2941,8 +3004,10 @@ void MainWindow::ApplySettingsLive(const core::AppSettings& next) {
             mouseHook_.Stop();
         }
     }
-    if (prev.behavior.autoStart != next.behavior.autoStart) {
-        (void)platform::SetAutoStartEnabled(next.behavior.autoStart);
+    if (prev.behavior.autoStart != next.behavior.autoStart ||
+        prev.behavior.autoStartSilent != next.behavior.autoStartSilent) {
+        (void)platform::SetAutoStartEnabled(next.behavior.autoStart,
+                                            next.behavior.autoStartSilent);
     }
     if (hooksRegistered_ && prev.state.showTrayIcon != next.state.showTrayIcon) {
         if (next.state.showTrayIcon) {
@@ -2976,6 +3041,11 @@ void MainWindow::ApplySettingsLive(const core::AppSettings& next) {
     RebuildDisplayedItems();
     ScheduleSaveSettings();
     if (hwnd_ != nullptr && IsWindowVisible(hwnd_)) {
+        if (core::ShouldHideOnDeactivate(next.window.hidePolicy)) {
+            SetTimer(hwnd_, kTimerFocusWatch, 120, nullptr);
+        } else {
+            KillTimer(hwnd_, kTimerFocusWatch);
+        }
         (void)PresentLayeredFrame();
     }
 }

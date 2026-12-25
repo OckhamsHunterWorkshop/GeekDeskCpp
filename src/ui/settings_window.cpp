@@ -383,7 +383,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         // Clicking the static label paired with a checkbox toggles the checkbox cleanly
         if (code == STN_CLICKED && id >= 5000 && id < 5100) {
             const int checkId = id - 1000;
-            if (HWND cb = GetDlgItem(hwnd_, checkId); cb != nullptr) {
+            if (HWND cb = GetDlgItem(hwnd_, checkId); cb != nullptr && IsWindowEnabled(cb)) {
                 const bool wasChecked = (SendMessageW(cb, BM_GETCHECK, 0, 0) == BST_CHECKED);
                 SendMessageW(cb, BM_SETCHECK, wasChecked ? BST_UNCHECKED : BST_CHECKED, 0);
                 SendMessageW(hwnd_, WM_COMMAND, MAKEWPARAM(checkId, BN_CLICKED),
@@ -427,7 +427,7 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             } else if (id == kIdHidePolicyCombo) {
                 const int sel = static_cast<int>(SendMessageW(hidePolicyCombo_, CB_GETCURSEL, 0, 0));
                 working_.window.hidePolicy =
-                    static_cast<core::HidePolicy>(std::clamp(sel + 1, 1, 3));
+                    static_cast<core::HidePolicy>(std::clamp(sel + 1, 1, 4));
                 EmitSettingsChanged();
             } else if (id == kIdSearchActCombo) {
                 const int sel = static_cast<int>(SendMessageW(searchActCombo_, CB_GETCURSEL, 0, 0));
@@ -515,6 +515,18 @@ LRESULT SettingsWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
                 break;
             case kIdAutoStartCheck:
                 working_.behavior.autoStart = checked(autoStartCheck_);
+                if (autoStartSilentCheck_ != nullptr) {
+                    const BOOL enSilent = working_.behavior.autoStart ? TRUE : FALSE;
+                    EnableWindow(autoStartSilentCheck_, enSilent);
+                    if (HWND lbl = GetDlgItem(hwnd_, kIdAutoStartSilentCheck + 1000);
+                        lbl != nullptr) {
+                        EnableWindow(lbl, enSilent);
+                    }
+                }
+                EmitSettingsChanged();
+                break;
+            case kIdAutoStartSilentCheck:
+                working_.behavior.autoStartSilent = checked(autoStartSilentCheck_);
                 EmitSettingsChanged();
                 break;
             case kIdPickDesktopArchiveBtn: {
@@ -952,13 +964,31 @@ void SettingsWindow::BuildControls() {
         kIdHoverGroupCheck,
         en ? L"Switch group automatically on hover" : L"\u9F20\u6807\u60AC\u505C\u5DE6\u4FA7\u5206\u7EC4\u81EA\u52A8\u5207\u6362");
     autoStartCheck_ = addCheck(kIdAutoStartCheck, en ? L"Run at Windows startup" : L"\u5F00\u673A\u81EA\u52A8\u542F\u52A8");
+    {
+        const int indent = ScalePx(20, dpi_);
+        autoStartSilentCheck_ = addToTab(
+            1, CreateWindowExW(0, L"BUTTON", L"", WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX,
+                               px + indent, y1 + ScalePx(2, dpi_), boxSz, boxSz, hwnd_,
+                               reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdAutoStartSilentCheck)),
+                               hInst, nullptr));
+        addToTab(1, CreateWindowExW(
+                        0, L"STATIC",
+                        en ? L"Start silently on Windows startup (hide main panel)"
+                           : L"\u5F00\u673A\u81EA\u542F\u65F6\u9759\u9ED8\u542F\u52A8\uFF08\u4E0D\u663E\u793A\u4E3B\u9762\u677F\uFF09",
+                        WS_CHILD | SS_NOTIFY, px + indent + boxSz + ScalePx(6, dpi_),
+                        y1 + ScalePx(2, dpi_), pw - indent - boxSz - ScalePx(6, dpi_),
+                        ScalePx(20, dpi_), hwnd_,
+                        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdAutoStartSilentCheck + 1000)),
+                        hInst, nullptr));
+        y1 += ScalePx(28, dpi_);
+    }
     y1 += ScalePx(6, dpi_);
 
     addLabel(1, en ? L"Hide Policy:" : L"\u7A97\u53E3\u9690\u85CF\u7B56\u7565:", px,
              y1 + ScalePx(4, dpi_), labelW, ScalePx(20, dpi_));
     hidePolicyCombo_ = addToTab(
         1, CreateWindowExW(0, L"COMBOBOX", nullptr, WS_CHILD | WS_TABSTOP | CBS_DROPDOWNLIST,
-                           ctrlX, y1, ScalePx(230, dpi_), ScalePx(120, dpi_), hwnd_,
+                           ctrlX, y1, ScalePx(260, dpi_), ScalePx(150, dpi_), hwnd_,
                            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdHidePolicyCombo)), hInst,
                            nullptr));
     SendMessageW(hidePolicyCombo_, CB_ADDSTRING, 0,
@@ -967,6 +997,9 @@ void SettingsWindow::BuildControls() {
                  reinterpret_cast<LPARAM>(en ? L"Hide after launching item" : L"\u542F\u52A8\u5E94\u7528\u540E\u9690\u85CF"));
     SendMessageW(hidePolicyCombo_, CB_ADDSTRING, 0,
                  reinterpret_cast<LPARAM>(en ? L"Manual / hotkey only" : L"\u4EC5\u624B\u52A8 / \u70ED\u952E\u9690\u85CF"));
+    SendMessageW(hidePolicyCombo_, CB_ADDSTRING, 0,
+                 reinterpret_cast<LPARAM>(en ? L"Hide on focus lost or after launch"
+                                             : L"\u5931\u53BB\u7126\u70B9\u6216\u542F\u52A8\u5E94\u7528\u540E\u9690\u85CF"));
     y1 += ScalePx(34, dpi_);
 
     addLabel(1, en ? L"Search Trigger:" : L"\u641C\u7D22\u89E6\u53D1\u65B9\u5F0F:", px,
@@ -1201,7 +1234,7 @@ void SettingsWindow::PopulateFromSettings() {
                  working_.activation.ignoreWhenFullScreen ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(hidePolicyCombo_, CB_SETCURSEL,
                  static_cast<WPARAM>(std::clamp(static_cast<int>(working_.window.hidePolicy) - 1, 0,
-                                                2)),
+                                                3)),
                  0);
     SendMessageW(doubleClickCheck_, BM_SETCHECK,
                  working_.behavior.doubleClickToLaunch ? BST_CHECKED : BST_UNCHECKED, 0);
@@ -1213,6 +1246,15 @@ void SettingsWindow::PopulateFromSettings() {
     SendMessageW(itemSortCombo_, CB_SETCURSEL, SortToIdx(working_.behavior.itemSort), 0);
     SendMessageW(autoStartCheck_, BM_SETCHECK,
                  working_.behavior.autoStart ? BST_CHECKED : BST_UNCHECKED, 0);
+    if (autoStartSilentCheck_ != nullptr) {
+        SendMessageW(autoStartSilentCheck_, BM_SETCHECK,
+                     working_.behavior.autoStartSilent ? BST_CHECKED : BST_UNCHECKED, 0);
+        const BOOL enSilent = working_.behavior.autoStart ? TRUE : FALSE;
+        EnableWindow(autoStartSilentCheck_, enSilent);
+        if (HWND lbl = GetDlgItem(hwnd_, kIdAutoStartSilentCheck + 1000); lbl != nullptr) {
+            EnableWindow(lbl, enSilent);
+        }
+    }
     SetWindowTextW(desktopArchiveLabel_,
                    working_.behavior.desktopArchiveDir.has_value() &&
                            !working_.behavior.desktopArchiveDir->empty()

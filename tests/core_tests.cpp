@@ -1238,3 +1238,45 @@ TEST_CASE("shell virtual items parse from CIDA, add to manual group, serialize, 
     const auto found = engine.Search(entries[0].displayName, 10);
     CHECK_FALSE(found.empty());
 }
+
+TEST_CASE("HidePolicy OnDeactivateOrLaunch helpers and autoStartSilent JSON round-trip") {
+    using namespace geekdesk::core;
+    using namespace geekdesk::storage;
+
+    CHECK(ToString(HidePolicy::OnDeactivateOrLaunch) == "OnDeactivateOrLaunch");
+    REQUIRE(ParseHidePolicy("OnDeactivateOrLaunch").has_value());
+    CHECK(*ParseHidePolicy("OnDeactivateOrLaunch") == HidePolicy::OnDeactivateOrLaunch);
+    REQUIRE(ParseHidePolicy("ondeactivateorlaunch").has_value());
+    CHECK(*ParseHidePolicy("ondeactivateorlaunch") == HidePolicy::OnDeactivateOrLaunch);
+
+    CHECK(ShouldHideOnDeactivate(HidePolicy::OnDeactivate));
+    CHECK_FALSE(ShouldHideAfterLaunch(HidePolicy::OnDeactivate));
+
+    CHECK_FALSE(ShouldHideOnDeactivate(HidePolicy::AfterLaunch));
+    CHECK(ShouldHideAfterLaunch(HidePolicy::AfterLaunch));
+
+    CHECK_FALSE(ShouldHideOnDeactivate(HidePolicy::ManualOnly));
+    CHECK_FALSE(ShouldHideAfterLaunch(HidePolicy::ManualOnly));
+
+    CHECK(ShouldHideOnDeactivate(HidePolicy::OnDeactivateOrLaunch));
+    CHECK(ShouldHideAfterLaunch(HidePolicy::OnDeactivateOrLaunch));
+
+    AppSettings s = AppSettings::CreateDefault();
+    CHECK_FALSE(s.behavior.autoStartSilent);
+    s.window.hidePolicy = HidePolicy::OnDeactivateOrLaunch;
+    s.behavior.autoStart = true;
+    s.behavior.autoStartSilent = true;
+
+    const std::string json = SerializeSettings(s);
+    const auto parsed = DeserializeSettings(json);
+    REQUIRE(parsed.ok);
+    CHECK(parsed.value.window.hidePolicy == HidePolicy::OnDeactivateOrLaunch);
+    CHECK(parsed.value.behavior.autoStart);
+    CHECK(parsed.value.behavior.autoStartSilent);
+
+    const std::string legacyJson = R"({"schemaVersion":1,"behavior":{"autoStart":true}})";
+    const auto legacyParsed = DeserializeSettings(legacyJson);
+    REQUIRE(legacyParsed.ok);
+    CHECK(legacyParsed.value.behavior.autoStart);
+    CHECK_FALSE(legacyParsed.value.behavior.autoStartSilent);
+}

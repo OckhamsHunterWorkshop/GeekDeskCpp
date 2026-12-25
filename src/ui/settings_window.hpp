@@ -102,6 +102,7 @@ private:
         kIdGroupSortCombo,
         kIdItemSortCombo,
         kIdAutoStartCheck,
+        kIdAutoStartSilentCheck,
         kIdDesktopArchiveLabel,
         kIdPickDesktopArchiveBtn,
         kIdClearDesktopArchiveBtn,
@@ -171,6 +172,7 @@ private:
     HWND groupSortCombo_ = nullptr;
     HWND itemSortCombo_ = nullptr;
     HWND autoStartCheck_ = nullptr;
+    HWND autoStartSilentCheck_ = nullptr;
     HWND desktopArchiveLabel_ = nullptr;
 
     HWND statsLabel_ = nullptr;

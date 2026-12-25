@@ -354,6 +354,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
     std::filesystem::path dataDir = GetExecutableDirectory() / L"data";
     std::optional<std::filesystem::path> verifyDir;
     bool smokeUi = false;
+    bool startSilent = false;
     int soakCycles = 0;
 
     for (std::size_t i = 1; i < args.size(); ++i) {
@@ -371,6 +372,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             out.WriteLine("GeekDeskCpp Native Desktop Launcher (Mode A Direct2D Software)");
             out.WriteLine("Usage:");
             out.WriteLine("  GeekDeskCpp.exe                               Launch desktop launcher UI");
+            out.WriteLine("  GeekDeskCpp.exe --silent                      Start hidden in tray without showing panel");
             out.WriteLine("  GeekDeskCpp.exe --version                     Print version and build stamp");
             out.WriteLine("  GeekDeskCpp.exe --data-dir <dir>              Override portable data directory");
             out.WriteLine("  GeekDeskCpp.exe --verify-data <data-dir>      Validate Schema v1 JSONs read-only");
@@ -396,6 +398,8 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
             dataDir = std::filesystem::path(args[++i]);
         } else if (args[i] == L"--smoke-ui") {
             smokeUi = true;
+        } else if (args[i] == L"--silent" || args[i] == L"--minimized") {
+            startSilent = true;
         } else if (args[i] == L"--soak-test") {
             soakCycles = 200;
             if (i + 1 < args.size() && !args[i + 1].empty() && args[i + 1][0] != L'-') {
@@ -457,7 +461,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
         return 12;
     }
 
-    if (settingsRes.value.window.startVisible) {
+    if (settingsRes.value.window.startVisible && !startSilent) {
         mainWindow.ShowAndPosition();
     }
 

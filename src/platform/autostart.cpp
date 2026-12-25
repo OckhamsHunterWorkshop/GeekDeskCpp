@@ -37,7 +37,7 @@ bool IsAutoStartEnabled() {
     return st == ERROR_SUCCESS && bytes > sizeof(wchar_t);
 }
 
-bool SetAutoStartEnabled(bool enabled) {
+bool SetAutoStartEnabled(bool enabled, bool startSilent) {
     HKEY hKey = nullptr;
     const LSTATUS openSt = RegCreateKeyExW(HKEY_CURRENT_USER, kRunSubKey, 0, nullptr, 0,
                                            KEY_SET_VALUE, nullptr, &hKey, nullptr);
@@ -49,7 +49,8 @@ bool SetAutoStartEnabled(bool enabled) {
     if (enabled) {
         const std::wstring exePath = GetCurrentExecutablePath();
         if (!exePath.empty()) {
-            const std::wstring cmdLine = L"\"" + exePath + L"\"";
+            const std::wstring cmdLine =
+                L"\"" + exePath + L"\"" + (startSilent ? L" --silent" : L"");
             const DWORD byteSize = static_cast<DWORD>((cmdLine.size() + 1) * sizeof(wchar_t));
             ok = (RegSetValueExW(hKey, kValueName, 0, REG_SZ,
                                  reinterpret_cast<const BYTE*>(cmdLine.c_str()),

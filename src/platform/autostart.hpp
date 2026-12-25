@@ -6,6 +6,6 @@ namespace geekdesk::platform {
 [[nodiscard]] bool IsAutoStartEnabled();
 
 /// Enable or disable GeekDeskCpp startup via HKCU\Software\Microsoft\Windows\CurrentVersion\Run.
-bool SetAutoStartEnabled(bool enabled);
+bool SetAutoStartEnabled(bool enabled, bool startSilent = false);
 
 } // namespace geekdesk::platform

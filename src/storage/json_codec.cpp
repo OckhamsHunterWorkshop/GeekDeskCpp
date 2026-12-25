@@ -122,6 +122,7 @@ void WriteSettingsObject(yyjson_mut_doc* doc,
     yyjson_mut_obj_add_bool(doc, beh, "hoverSwitchGroup", settings.behavior.hoverSwitchGroup);
     AddStr(doc, beh, "searchActivation", core::ToString(settings.behavior.searchActivation));
     yyjson_mut_obj_add_bool(doc, beh, "autoStart", settings.behavior.autoStart);
+    yyjson_mut_obj_add_bool(doc, beh, "autoStartSilent", settings.behavior.autoStartSilent);
     AddStr(doc, beh, "groupSort", core::ToString(settings.behavior.groupSort));
     AddStr(doc, beh, "itemSort", core::ToString(settings.behavior.itemSort));
     yyjson_mut_obj_add_int(doc, beh, "backupRetentionDays",
@@ -202,6 +203,7 @@ bool ParseSettingsObject(yyjson_val* root,
         ReadEnum(beh, "searchActivation", out.behavior.searchActivation,
                  core::ParseSearchActivationMode, warnings);
         ReadBool(beh, "autoStart", out.behavior.autoStart);
+        ReadBool(beh, "autoStartSilent", out.behavior.autoStartSilent);
         ReadEnum(beh, "groupSort", out.behavior.groupSort, core::ParseSortOrder, warnings);
         ReadEnum(beh, "itemSort", out.behavior.itemSort, core::ParseSortOrder, warnings);
         ReadInt(beh, "backupRetentionDays", out.behavior.backupRetentionDays);
