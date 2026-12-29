@@ -455,7 +455,7 @@ void MainWindow::ShowAndPosition() {
         wasForegroundSinceShow_ = (fg == hwnd_);
         initialForeignFg_ = wasForegroundSinceShow_ ? nullptr : fg;
     }
-    if (core::ShouldHideOnDeactivate(settings_.window.hidePolicy)) {
+    if (core::ShouldHideOnDeactivate(settings_.window.hidePolicy, settings_.window.alwaysTopmost)) {
         SetTimer(hwnd_, kTimerFocusWatch, 120, nullptr);
     }
 
@@ -764,7 +764,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         if (LOWORD(wParam) != WA_INACTIVE) {
             wasForegroundSinceShow_ = true;
             initialForeignFg_ = nullptr;
-        } else if (core::ShouldHideOnDeactivate(settings_.window.hidePolicy) &&
+        } else if (core::ShouldHideOnDeactivate(settings_.window.hidePolicy,
+                                                settings_.window.alwaysTopmost) &&
                    !inTrayMenu_ && modalDepth_ == 0 && !settingsWindow_.IsOpen()) {
             if (GetTickCount64() - lastShownTickMs_ > 180) {
                 HideWindow();
@@ -893,7 +894,8 @@ LRESULT MainWindow::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
             }
         } else if (wParam == kTimerFocusWatch) {
             if (!IsWindowVisible(hwnd_) ||
-                !core::ShouldHideOnDeactivate(settings_.window.hidePolicy)) {
+                !core::ShouldHideOnDeactivate(settings_.window.hidePolicy,
+                                              settings_.window.alwaysTopmost)) {
                 KillTimer(hwnd_, kTimerFocusWatch);
                 return 0;
             }
@@ -1291,6 +1293,15 @@ void MainWindow::OnLeftButtonDown(int xPx, int yPx) {
             settings_.window.alwaysTopmost = !settings_.window.alwaysTopmost;
             SetWindowPos(hwnd_, settings_.window.alwaysTopmost ? HWND_TOPMOST : HWND_NOTOPMOST, 0,
                          0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            if (core::ShouldHideOnDeactivate(settings_.window.hidePolicy,
+                                             settings_.window.alwaysTopmost)) {
+                wasForegroundSinceShow_ = (GetForegroundWindow() == hwnd_);
+                initialForeignFg_ = nullptr;
+                lastShownTickMs_ = GetTickCount64();
+                SetTimer(hwnd_, kTimerFocusWatch, 120, nullptr);
+            } else {
+                KillTimer(hwnd_, kTimerFocusWatch);
+            }
             ScheduleSaveSettings();
             UpdateHeaderTooltip(btn, SidebarButton::None);
             RequestRender();
@@ -2286,11 +2297,11 @@ void MainWindow::UpdateHeaderTooltip(HeaderButton btn, SidebarButton sbtn) {
         switch (btn) {
         case HeaderButton::Pin:
             if (settings_.window.alwaysTopmost) {
-                text = en ? L"Unpin window (currently pinned on top)"
-                          : L"\u53D6\u6D88\u7F6E\u9876\uFF08\u5F53\u524D\u5DF2\u56FA\u5B9A\u5728\u6700\u524D\uFF09";
+                text = en ? L"Unpin window (pinned on top, focus-lost auto-hide paused)"
+                          : L"\u53D6\u6D88\u7F6E\u9876\uFF08\u5DF2\u56FA\u5B9A\u5728\u6700\u524D\u4E14\u5931\u7126\u4E0D\u9690\u85CF\uFF09";
             } else {
-                text = en ? L"Pin window on top"
-                          : L"\u7F6E\u9876\u7A97\u53E3\uFF08\u4FDD\u6301\u5728\u6700\u524D\uFF09";
+                text = en ? L"Pin window on top (keep visible on focus lost)"
+                          : L"\u7F6E\u9876\u5E76\u9501\u5B9A\u9762\u677F\uFF08\u5931\u7126\u4E0D\u81EA\u52A8\u9690\u85CF\uFF09";
             }
             break;
         case HeaderButton::Refresh:
@@ -3041,7 +3052,7 @@ void MainWindow::ApplySettingsLive(const core::AppSettings& next) {
     RebuildDisplayedItems();
     ScheduleSaveSettings();
     if (hwnd_ != nullptr && IsWindowVisible(hwnd_)) {
-        if (core::ShouldHideOnDeactivate(next.window.hidePolicy)) {
+        if (core::ShouldHideOnDeactivate(next.window.hidePolicy, next.window.alwaysTopmost)) {
             SetTimer(hwnd_, kTimerFocusWatch, 120, nullptr);
         } else {
             KillTimer(hwnd_, kTimerFocusWatch);

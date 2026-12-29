@@ -14,8 +14,10 @@ enum class HidePolicy {
     OnDeactivateOrLaunch = 4,
 };
 
-[[nodiscard]] constexpr bool ShouldHideOnDeactivate(HidePolicy value) noexcept {
-    return value == HidePolicy::OnDeactivate || value == HidePolicy::OnDeactivateOrLaunch;
+[[nodiscard]] constexpr bool ShouldHideOnDeactivate(HidePolicy value,
+                                                    bool alwaysTopmost = false) noexcept {
+    return !alwaysTopmost &&
+           (value == HidePolicy::OnDeactivate || value == HidePolicy::OnDeactivateOrLaunch);
 }
 
 [[nodiscard]] constexpr bool ShouldHideAfterLaunch(HidePolicy value) noexcept {

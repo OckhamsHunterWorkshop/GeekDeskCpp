@@ -1261,6 +1261,11 @@ TEST_CASE("HidePolicy OnDeactivateOrLaunch helpers and autoStartSilent JSON roun
     CHECK(ShouldHideOnDeactivate(HidePolicy::OnDeactivateOrLaunch));
     CHECK(ShouldHideAfterLaunch(HidePolicy::OnDeactivateOrLaunch));
 
+    CHECK_FALSE(ShouldHideOnDeactivate(HidePolicy::OnDeactivate, true));
+    CHECK_FALSE(ShouldHideOnDeactivate(HidePolicy::AfterLaunch, true));
+    CHECK_FALSE(ShouldHideOnDeactivate(HidePolicy::ManualOnly, true));
+    CHECK_FALSE(ShouldHideOnDeactivate(HidePolicy::OnDeactivateOrLaunch, true));
+
     AppSettings s = AppSettings::CreateDefault();
     CHECK_FALSE(s.behavior.autoStartSilent);
     s.window.hidePolicy = HidePolicy::OnDeactivateOrLaunch;
